@@ -8,6 +8,7 @@ sys.path.append(str(Path(__file__).parents[1]))
 from typing import List, Union
 from itertools import product
 from lidapy.utils import Node, Decayable, get_logger
+from lidapy.internal_actions import InternalAction
 from lidapy.actuators import MotorPlan
 from lidapy.global_workspace import Coalition
 
@@ -49,7 +50,7 @@ class Scheme:
     def __repr__(self) -> str:
         return f"Scheme(context={self.context}, action_stream={self.action_stream}, result={self.result})"
     
-    def find_best_action(self, coalition: Coalition, best_score=0) -> Union[MotorPlan, float]:
+    def find_best_action(self, coalition: Coalition, best_score=0) -> Union[MotorPlan|InternalAction, float]:
         self.logger.debug(f"Finding best action for coalition {coalition}")
         # Find the first action in the action_stream that matches the coalition
         best_action = None
@@ -68,7 +69,7 @@ class Scheme:
     def get_context_match_score(self, coalition) -> float:
         if len(self.context) == 0:
             self.logger.debug("No context, returning default score 0.3")
-            return 0.05 # If no context, assume zero match
+            return 0.5 # If no context, assume zero match
 
         match_score = 0
         for node in self.context:
@@ -81,6 +82,17 @@ class Scheme:
     def get_match_score(self, coalition) -> float:
         return self.get_context_match_score(coalition)
 
+    def copy(self, context: List[Node]=None, 
+             action_stream: List[Union["Scheme", "SchemeUnit"]]=None, 
+             result: List[Node]=None) -> "Scheme":
+        if context is None:
+            context = self.context
+        if action_stream is None:
+            action_stream = [item if isinstance(item, SchemeUnit) else item.copy() for item in self.action_stream]
+        if result is None:
+            result = self.result
+        return self.__class__(context=context, action_stream=action_stream, result=result)
+
     @classmethod
     def from_motor_plan(cls, motor_plan: MotorPlan, 
                         context: List[Node]=None, 
@@ -89,7 +101,7 @@ class Scheme:
         return cls(context=context, action_stream=[motor_plan], result=result)
 
 class SchemeUnit(Scheme):
-    def __init__(self, context: List[Node]=None, action: MotorPlan=None, result: List[Node]=None):  # type: ignore
+    def __init__(self, context: List[Node]=None, action: MotorPlan|InternalAction=None, result: List[Node]=None):  # type: ignore
         Scheme.__init__(self, context=context, action_stream=[], result=result)
         self.logger = get_logger(self.__class__.__name__)
 
@@ -100,7 +112,7 @@ class SchemeUnit(Scheme):
         return f"SchemeUnit(context={self.context}, action={self.action}, result={self.result})"
 
 class ProceduralMemory:
-    def __init__(self, motor_plans: List[MotorPlan]=None, schemes :List[Scheme]=None, learn=True): # type: ignore
+    def __init__(self, actions: List[MotorPlan|InternalAction]=None, schemes :List[Scheme]=None, learn=True): # type: ignore
         self.learn = learn
         self.schemes = []
         self.decayables = [Decayable(self.schemes, decay_rate=0.9, decay_attribute='activation'),
@@ -108,17 +120,16 @@ class ProceduralMemory:
                           ]
         self.logger = get_logger(self.__class__.__name__)
         
-        if motor_plans is None and schemes is None:
-            raise ValueError("At least one of the motor_plans or schemes must be provided.")
-
+        if actions is None and schemes is None:
+            raise ValueError("At least one of the actions or schemes must be provided.")
         if schemes is not None:
             self.schemes += schemes
             self.logger.debug(f"Added {len(schemes)} schemes from schemes parameter")
 
-        if motor_plans is not None:
-            new_schemes = [SchemeUnit(action=motor_plan) for motor_plan in motor_plans]
+        if actions is not None:
+            new_schemes = [SchemeUnit(action=action) for action in actions]
             self.schemes += new_schemes
-            self.logger.debug(f"Created and added {len(new_schemes)} schemes from motor plans")
+            self.logger.debug(f"Created and added {len(new_schemes)} schemes from actions")
         
     def add_scheme(self, scheme):
         self.schemes.append(scheme)
@@ -133,11 +144,15 @@ class ProceduralMemory:
         new_context = {node.content: node.copy() for node in best_matching_scheme.context}
         for node in winning_coalition.get_nodes():
             if node.content in new_context:
-                new_context[node.content].combine_features(node)
+                existing = new_context[node.content]
+                if hasattr(existing, "combine_features"):
+                    existing.combine_features(node)
+                else:
+                    existing.activation = max(existing.activation, node.activation)
             else:
                 new_context[node.content] = node.copy()
-        new_scheme = SchemeUnit(context=list(new_context.values()), 
-                            action=best_matching_scheme.action,
+        new_scheme = Scheme(context=list(new_context.values()), 
+                            action_stream=best_matching_scheme.action_stream.copy(),
                             result=best_matching_scheme.result)
         best_matching_scheme.base_activation = max(best_matching_scheme.base_activation*1.01, 1.0)
         new_scheme.base_activation = max(best_matching_scheme.base_activation*1.01, 1.0)
@@ -160,7 +175,7 @@ class ProceduralMemory:
         self.logger.debug("Decayed all schemes")
 
     def run(self, winning_coalition):
-        # self.decay()
+        self.decay()
         self.logger.debug(f"Running with winning coalition: {winning_coalition}")
         self.receive_broadcast(winning_coalition)
         best_scheme = self.find_best_matching_scheme(winning_coalition)
@@ -197,6 +212,7 @@ class ActionSelection(Decayable):
         self.behaviors = []
         Decayable.__init__(self, self.behaviors)
         self.logger = get_logger(self.__class__.__name__)
+        self.active_behavior = None
 
     def evaluate_behavior(self, behavior: Behavior):
         activation = behavior.activation
@@ -215,21 +231,73 @@ class ActionSelection(Decayable):
             self.behaviors.append(instantiated_behavior)
             self.logger.debug(f"Added new behavior {instantiated_behavior}")
         selected_behavior = self.select_behavior()
+        self.active_behavior = selected_behavior
         return selected_behavior
 
 
 class ProceduralSystem:
-    def __init__(self, procedural_memory, action_selection=ActionSelection()):
+    # LIDA procedural learning: selectionist learning reinforces a scheme's
+    # base-level activation when its expected result matches the conscious
+    # broadcast; otherwise instructionist learning creates a new scheme from
+    # the executed context/action with the broadcast as its expected result.
+    # See Kugele & Franklin, "Learning In LIDA" (2021), Section 5.5.
+    def __init__(self, procedural_memory, action_selection=None, learn=True, match_threshold=0.5):
         self.pm = procedural_memory
-        self.acs = action_selection
-        self.behaviors = []
+        self.acs = action_selection if action_selection is not None else ActionSelection()
+        self.selected_behavior = None
         self.logger = get_logger(self.__class__.__name__)
+        self.is_learning = learn
+        self.match_threshold = match_threshold
 
     def run(self, winning_coalition):
+        if winning_coalition is None:
+            self.logger.debug("No broadcast; skipping procedural selection")
+            self.selected_behavior = None
+            return None
+        # The new broadcast is the "result" of the previously executed
+        # behavior, so learning must happen before that behavior is replaced.
+        if self.is_learning:
+            self.learn(winning_coalition)
         self.logger.debug(f"Processing coalition {winning_coalition}")
         best_scheme = self.pm.run(winning_coalition)
         self.logger.debug(f"Selected scheme {best_scheme}")
-        self.behaviors.append(new_behavior:=Behavior(best_scheme, winning_coalition))
-        selected_behavior = self.acs.run(new_behavior)
-        self.logger.info(f"Selected behavior {selected_behavior}")
-        return selected_behavior
+        self.selected_behavior = self.acs.run(Behavior(scheme=best_scheme, winning_coalition=winning_coalition))
+        self.logger.info(f"Selected behavior {self.selected_behavior}")
+        return self.selected_behavior
+
+    def learn(self, winning_coalition):
+        active_behavior = self.acs.active_behavior
+        if active_behavior is None:
+            return
+        scheme = active_behavior.scheme
+        broadcast_nodes = winning_coalition.get_nodes()
+
+        match_score = 0.0
+        if scheme.result and broadcast_nodes:
+            match_score = max(
+                node.similarity(other) for node in scheme.result for other in broadcast_nodes
+            )
+
+        if match_score >= self.match_threshold:
+            # Selectionist learning: the expected result occurred, so the
+            # scheme is a reliable predictor -- reinforce it. The saturating
+            # update mirrors the sigmoid reinforcement/decay curve used in
+            # LIDA, where reinforcement is rapid at first and slows as
+            # base-level activation approaches 1.0.
+            old_activation = scheme.base_activation
+            scheme.base_activation = min(1.0, old_activation + (1.0 - old_activation) * 0.1)
+            self.logger.debug(
+                f"Selectionist learning: reinforced scheme {scheme} "
+                f"({old_activation:.3f} -> {scheme.base_activation:.3f}) with match {match_score:.3f}"
+            )
+        else:
+            # Instructionist learning: no matching expectation, so record a
+            # new scheme from the executed context/action with the broadcast
+            # content as its (newly observed) expected result.
+            new_scheme = Scheme(
+                context=scheme.context,
+                action_stream=scheme.action_stream,
+                result=broadcast_nodes,
+            )
+            self.pm.add_scheme(new_scheme)
+            self.logger.debug(f"Instructionist learning: created new scheme {new_scheme}")

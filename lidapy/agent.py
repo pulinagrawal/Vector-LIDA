@@ -46,9 +46,14 @@ That action is then executed.
 '''
 from types import SimpleNamespace
 
+import sys
+from pathlib import Path
+from warnings import deprecated
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+
 from abc import ABC, abstractmethod
-from typing import Any, Dict
-from .utils import get_logger
+from typing import Any, dict
+from lidapy.utils import get_logger
 from tqdm import tqdm
 import logging
 logging.getLogger(__name__).setLevel(logging.INFO)
@@ -58,28 +63,52 @@ class Environment(ABC):
         self.logger = get_logger(self.__class__.__name__)
 
     def execute(self, motor_commands):
+        """
+        Run one environment step.
+
+        Args:
+            motor_commands: Commands produced by the agent to apply to the
+                environment. May be None or empty when the agent has none.
+
+        Returns:
+            dict[str, Any]: The sensory stimuli received from the environment
+            after the commands (if any) have been applied.
+        """
         if not motor_commands:
             self.logger.warning("No motor commands provided to execute.")
 
-        if motor_commands:
-            if len(motor_commands):
+        if motor_commands and len(motor_commands)>0:
                 self.run_commands(motor_commands)
 
-        current_stimuli = self.receive_sensory_stimuli()
+        current_stimuli = self.current_sensory_stimuli()
         return current_stimuli
+
+    def step(self, motor_commands):
+        """
+        Alias for execute(); runs one environment step."""
+        return self.execute(motor_commands)
 
     @abstractmethod
     def run_commands(self, motor_commands):
         pass
 
     @abstractmethod
-    def receive_sensory_stimuli(self) -> Dict[str, Any]:
-        ''' Receives sensory stimuli from the 
+    def current_sensory_stimuli(self) -> dict[str, Any]:
+        ''' 
+        Receives/sets-up the current sensory stimuli from the 
         actual environment. '''
         pass
 
 
 def run_reactive_lida(environment, lida_agent, steps=100):
+    """
+    Run a reactive LIDA loop: stimuli -> sensory system -> sensory-motor system.
+
+    Args:
+        environment (Environment): The environment to interact with.
+        lida_agent (dict): Components of the agent (sensory_system, sensory_motor_system).
+        steps (int): Number of cycles to run.
+    """
     if not isinstance(environment, Environment):
         raise ValueError("environment must be an instance of Environment class")
 
@@ -96,6 +125,15 @@ def run_reactive_lida(environment, lida_agent, steps=100):
 
 
 def run_alarm_lida(environment, lida_agent, steps=100):
+    """
+    Run an alarm-style LIDA loop where an attention codelet forms a coalition
+    that is handled by the procedural system.
+
+    Args:
+        environment (Environment): The environment to interact with.
+        lida_agent (dict): Components of the agent (sensory_system, procedural_system, sensory_motor_system).
+        steps (int): Number of cycles to run.
+    """
     if not isinstance(environment, Environment):
         raise ValueError("environment must be an instance of Environment class")
 
@@ -120,7 +158,19 @@ def run_alarm_lida(environment, lida_agent, steps=100):
         motor_commands = lida_agent.sensory_motor_system.get_motor_commands()
 
 def execute_cognitive_cycle(current_motor_commands, environment, lida_agent):
-    lida_agent = SimpleNamespace(**lida_agent)
+    """
+    Run one full cognitive cycle: sense, update CSM, compete in the Global Workspace,
+    select a behavior, and produce the next motor commands.
+
+    Args:
+        current_motor_commands: Motor commands from the previous cycle (or None).
+        environment (Environment): The environment to interact with.
+        lida_agent (SimpleNamespace-like): Agent components (sensory_system, csm, gw,
+            procedural_system, sensory_motor_system).
+
+    Returns:
+        The motor commands to apply in the next cycle.
+    """
     current_stimuli = environment.execute(motor_commands=current_motor_commands)
     associated_nodes = lida_agent.sensory_system.process(current_stimuli)
 
@@ -134,17 +184,33 @@ def execute_cognitive_cycle(current_motor_commands, environment, lida_agent):
     return lida_agent.sensory_motor_system.get_motor_commands()
 
 def minimally_conscious_agent(environment, lida_agent, steps=100):
-    lida_agent = SimpleNamespace(**lida_agent)
+    """
+    Run the minimally conscious agent for a number of cognitive cycles.
+
+    Args:
+        environment (Environment): The environment to interact with.
+        lida_agent: Agent components passed to execute_cognitive_cycle.
+        steps (int): Number of cycles to run.
+    """
     current_motor_commands = None
     for _ in tqdm(range(steps)):
         current_motor_commands = execute_cognitive_cycle(
             current_motor_commands, environment, lida_agent)
 
 def run_lida(environment, lida_agent, steps=100):
+    """
+    Run the full LIDA loop: sensing, CSM, Global Workspace, procedural selection,
+    and sensory-motor action, then deliver a final environment step.
+
+    Args:
+        environment (Environment): The environment to interact with.
+        lida_agent: Agent components (sensory_system, csm, gw, procedural_system,
+            sensory_motor_system).
+        steps (int): Number of cycles to run.
+    """
     if not isinstance(environment, Environment):
         raise ValueError("environment must be an instance of Environment class")
 
-    lida_agent = SimpleNamespace(**lida_agent)
     motor_commands = None
 
     for _ in range(steps):
