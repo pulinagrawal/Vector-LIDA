@@ -1,0 +1,304 @@
+"""Offline tests for the EmbeddingGemma 2 VQA agent (toy embedder).
+
+These check the mechanics: perception, cue-directed actions, the answer being
+built in the CSM and reported only once conscious, and the learning loop.
+Set RUN_EMBEDDINGGEMMA2=1 to also run a small training run with the real
+``google/embeddinggemma-2`` model.
+"""
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from PIL import Image, ImageDraw
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from lidapy.internal_actions import is_internal  # noqa: E402
+
+from gemma_vqa_agent.actions import strongest_answer  # noqa: E402
+from gemma_vqa_agent.agent import VQAConfig, VQALidaAgent  # noqa: E402
+from gemma_vqa_agent.embedders import PALETTE, ToyEmbedder  # noqa: E402
+from gemma_vqa_agent.environment import CENTER_BOX, FULL_VIEW, VQAEnvironment, VQASample, synthetic_samples  # noqa: E402
+from gemma_vqa_agent.nodes import AnswerNode, FixationNode, HypothesisNode, QuestionNode  # noqa: E402
+from gemma_vqa_agent.perception import child_boxes  # noqa: E402
+
+
+def two_object_scene():
+    """Red square top-left, blue circle bottom-right."""
+    img = Image.new("RGB", (256, 256), (245, 245, 240))
+    d = ImageDraw.Draw(img)
+    d.rectangle((30, 30, 70, 70), fill=PALETTE["red"])
+    d.ellipse((180, 180, 220, 220), fill=PALETTE["blue"])
+    return img
+
+
+BLUE_Q = VQASample(two_object_scene(), "What shape is the blue object?",
+                   ["circle", "square", "triangle"], "circle")
+BLUE_BOX = child_boxes(FULL_VIEW)[8]      # bottom-right half-size look box, contains the blue circle
+
+
+def on_circle():
+    """An environment whose fovea starts on the look box that contains the blue circle."""
+    return VQAEnvironment([BLUE_Q], start_bounds=BLUE_BOX)
+
+
+def perceive(agent, env, commands=None):
+    """Run perception + CSM for one environment step; returns the stimuli."""
+    stimuli = env.execute(commands)
+    if stimuli["episode"] != agent.episode:
+        agent._start_episode(stimuli["episode"])
+    agent.csm.run(agent.sensory_system.process(stimuli))
+    return stimuli
+
+
+def action(agent, name):
+    """The agent's action object with the given name."""
+    return next(u.action for u in agent.procedural_memory.innate if u.action.name == name)
+
+
+def test_boxes_are_overlapping_halves():
+    """9 half-size boxes: the quadrants plus border-straddling ones; the centre box is where the fovea starts."""
+    boxes = child_boxes(FULL_VIEW)
+    assert len(boxes) == 9 and (0.0, 0.0, 0.5, 0.5) in boxes and boxes[4] == CENTER_BOX
+    assert sum((b[2] - b[0]) * (b[3] - b[1]) for b in boxes) > 1.0          # they overlap
+    assert all(abs((b[2] - b[0]) - 0.25) < 1e-6 for b in child_boxes(boxes[0]))
+
+
+def test_environment_provides_periphery_and_feedback():
+    """Stimuli include fovea and periphery; answering scores and delivers feedback once."""
+    env = VQAEnvironment([BLUE_Q], fovea_px=64, periphery_px=32)
+    s = env.execute(None)
+    assert s["fovea"].size == (64, 64) and s["periphery"].size == (32, 32)
+    s = env.execute({"answer": "circle"})
+    assert s["done"] and s["feedback"]["correct"] is True
+
+
+def test_perception_fills_csm_and_dorsal_stream():
+    """Question, hypotheses, periphery and fixation go to the CSM; look/zoom targets only to the dorsal stream."""
+    agent = VQALidaAgent(ToyEmbedder())
+    perceive(agent, VQAEnvironment([BLUE_Q]))
+    kinds = {n.kind for n in agent.csm.get_all_nodes()}
+    assert kinds == {"question", "hypothesis", "periphery", "fixation"}
+    assert len([n for n in agent.csm.get_all_nodes() if isinstance(n, HypothesisNode)]) == 3
+    sources = [r.source for r in agent.perception.dorsal_update()]
+    assert sources.count("periphery") == 9 and sources.count("fovea") == 9
+
+
+def test_revisiting_a_place_gives_a_fresh_fixation():
+    """Only moving the eye gives a new percept, and returning to earlier bounds counts as a move."""
+    agent = VQALidaAgent(ToyEmbedder())
+    env = VQAEnvironment([BLUE_Q])
+    perceive(agent, env)                                    # fovea starts on the centre box
+    perceive(agent, env)                                    # same bounds: nothing new
+    perceive(agent, env, {"eye": BLUE_BOX})
+    perceive(agent, env, {"eye": CENTER_BOX})               # back to the centre box
+    assert len([n for n in agent.csm.get_all_nodes() if isinstance(n, FixationNode)]) == 3
+
+
+def test_zoom_goes_two_levels_below_a_look_box():
+    """From a 1/2 look box, zoom reaches 1/4 then 1/8 of the image; below min_box zoom is a no-op, look still works."""
+    agent = VQALidaAgent(ToyEmbedder())
+    env = on_circle()
+    perceive(agent, env)
+    zooms = lambda: [r.box for r in agent.perception.dorsal_update() if r.source == "fovea"]  # noqa: E731
+    assert zooms() == child_boxes(BLUE_BOX)
+    perceive(agent, env, {"eye": zooms()[4]})                 # 1/4 of the image
+    assert all(abs((b[2] - b[0]) - 0.125) < 1e-6 for b in zooms())
+    perceive(agent, env, {"eye": zooms()[4]})                 # 1/8: the deepest level
+    assert zooms() == []
+    dorsal, broadcast = agent.perception.dorsal_update(), agent.csm.get_all_nodes()
+    assert action(agent, "zoom:question").emit_command(dorsal, broadcast) == {"eye": None}
+    assert action(agent, "look:question").emit_command(dorsal, broadcast)["eye"] is not None
+
+
+def test_support_builds_answer_structure_in_csm():
+    """support:fixation creates and then strengthens the AnswerNode of the matching hypothesis."""
+    agent = VQALidaAgent(ToyEmbedder())
+    perceive(agent, on_circle())
+    support = action(agent, "support:fixation")
+    assert is_internal(support)
+    support.execute(agent.csm, agent.csm.get_all_nodes())
+    first = strongest_answer(agent.csm.get_all_nodes())
+    assert isinstance(first, AnswerNode) and first.answer == "circle" and first.activation > 0
+    a0 = first.activation
+    support.execute(agent.csm, agent.csm.get_all_nodes())
+    assert strongest_answer(agent.csm.get_all_nodes()) is first and first.activation > a0
+
+
+def test_answer_is_reported_only_once_conscious():
+    """A weak AnswerNode loses to the perceptual coalitions; a strong one is broadcast and reported."""
+    agent = VQALidaAgent(ToyEmbedder(), VQAConfig(deliberation_level=0.6))
+    perceive(agent, VQAEnvironment([BLUE_Q]))
+    hyp = next(n for n in agent.csm.get_all_nodes() if isinstance(n, HypothesisNode) and n.answer == "square")
+    weak = AnswerNode("answer:square", 0.3, features=hyp.features, answer="square")
+    agent.csm.add_node(weak)
+    winner = agent.gw.run(agent.csm)
+    assert not any(isinstance(n, AnswerNode) for n in winner.get_nodes())
+
+    weak.activation = 0.95
+    agent.gw.reset()
+    winner = agent.gw.run(agent.csm)
+    assert weak in winner.get_nodes()
+    act = agent.procedural_memory.select(winner.get_nodes())
+    assert act.name == "report"
+    assert act.emit_command([], winner.get_nodes()) == {"answer": "square"}
+
+
+@pytest.mark.parametrize("name, start", [("look:question", CENTER_BOX), ("zoom:question", BLUE_BOX)])
+def test_eye_movement_lands_on_cued_region(name, start):
+    """look (from the centre) and zoom (inside the circle's look box) fixate a box overlapping the blue circle."""
+    agent = VQALidaAgent(ToyEmbedder())
+    perceive(agent, VQAEnvironment([BLUE_Q], start_bounds=start))
+    cmd = action(agent, name).emit_command(agent.perception.dorsal_update(), agent.csm.get_all_nodes())
+    x0, y0, x1, y1 = cmd["eye"]
+    blue, red = (180 / 256, 220 / 256), (30 / 256, 70 / 256)
+    assert x0 < blue[1] and x1 > blue[0] and y0 < blue[1] and y1 > blue[0]
+    assert x0 > red[1] or y0 > red[1]
+
+
+def test_broadcast_reaches_motor_plans_through_sensory_motor_system():
+    """The GW broadcast is delivered to the SMS; a saccade uses it to filter dorsal targets, and needs it."""
+    agent = VQALidaAgent(ToyEmbedder())
+    perceive(agent, VQAEnvironment([BLUE_Q], start_bounds=CENTER_BOX))
+    sms, look = agent.sensory_motor_system, action(agent, "look:question")
+    dorsal = agent.perception.dorsal_update()
+    sms.reset()
+    assert sms.execute(look, dorsal) == {"eye": None}            # no broadcast, no cue: no saccade
+    winner = agent.gw.run(agent.csm)
+    assert sms.broadcast == winner.get_nodes()                   # the GW delivered the broadcast
+    cues = [n.features for n in winner.get_nodes() if isinstance(n, QuestionNode)]
+    looks = [r for r in dorsal if r.source == "periphery"]
+    expected = max(looks, key=lambda r: max(float(c @ r.features) for c in cues)).box if cues else None
+    assert sms.execute(look, dorsal) == {"eye": expected}
+
+
+def test_situation_composes_conscious_fixations():
+    """support:situation uses the fixations that were conscious this episode."""
+    agent = VQALidaAgent(ToyEmbedder())
+    perceive(agent, on_circle())
+    assert agent.gw.run(agent.csm).attention_codelet.name == "scene"
+    coalition = agent.gw.run(agent.csm)          # scene is refractory: the fixation gets its turn
+    assert any(isinstance(n, FixationNode) for n in coalition.get_nodes())
+    assert len(agent.conscious.fixations()) == 1
+    action(agent, "support:situation").execute(agent.csm, coalition.get_nodes())
+    assert strongest_answer(agent.csm.get_all_nodes()).answer == "circle"
+
+
+def test_internal_actions_send_no_motor_command():
+    """A cycle that runs an internal action returns no environment command."""
+    agent = VQALidaAgent(ToyEmbedder())
+    agent.procedural_memory.select = lambda nodes: action(agent, "support:periphery")
+    assert agent.step(VQAEnvironment([BLUE_Q]).execute(None)) is None
+
+
+def test_training_loop_learns_schemes_and_terminates():
+    """Training answers every question within the cap and learns context-specific schemes."""
+    agent = VQALidaAgent(ToyEmbedder(min_blob_fraction=0.02))
+    results = agent.run(VQAEnvironment(synthetic_samples(15, seed=3)), learn=True)
+    cap = agent.config.max_cycles_per_episode
+    assert len(results) == 15 and agent.procedural_memory.learned
+    assert all(len([t for t in agent.trace if t["episode"] == r["index"]]) <= cap for r in results)
+    assert len(agent.run(VQAEnvironment(synthetic_samples(5, seed=99)), learn=False)) == 5
+
+
+def test_timeouts_are_punished():
+    """An episode that hits the cycle cap is rewarded -1 even if the fallback answer is right."""
+    agent = VQALidaAgent(ToyEmbedder(), VQAConfig(max_cycles_per_episode=1))
+    rewards = []
+    pm = agent.procedural_memory
+    pm.reward = lambda r: (rewards.append(r), pm.end_episode())
+    agent.run(VQAEnvironment([BLUE_Q, BLUE_Q]), learn=True)
+    assert rewards == [-1.0, -1.0]
+
+
+@pytest.mark.skipif(os.environ.get("RUN_EMBEDDINGGEMMA2") != "1",
+                    reason="set RUN_EMBEDDINGGEMMA2=1 to run with google/embeddinggemma-2")
+def test_embeddinggemma2_smoke():
+    """With the real model, a short train + evaluate run completes."""
+    from gemma_vqa_agent.embedders import EmbeddingGemma2Embedder
+
+    agent = VQALidaAgent(EmbeddingGemma2Embedder())
+    agent.run(VQAEnvironment(synthetic_samples(4, seed=1)), learn=True)
+    assert len(agent.run(VQAEnvironment(synthetic_samples(3, seed=2)), learn=False)) == 3
+
+
+def test_support_passes_cue_activation():
+    """A faded fixation gives proportionally less support than a fresh one."""
+    agent = VQALidaAgent(ToyEmbedder())
+    perceive(agent, on_circle())
+    fixation = next(n for n in agent.csm.get_all_nodes() if isinstance(n, FixationNode))
+    support = action(agent, "support:fixation")
+    fixation.activation = 1.0
+    support.execute(agent.csm, [fixation])
+    fresh = strongest_answer(agent.csm.get_all_nodes()).activation
+    answer = strongest_answer(agent.csm.get_all_nodes())
+    answer.activation = 0.0
+    fixation.activation = 0.5
+    support.execute(agent.csm, [fixation])
+    assert abs(answer.activation - fresh / 2) < 1e-6
+
+
+def test_support_uses_only_conscious_cues():
+    """Without the periphery in the broadcast, support:periphery does nothing."""
+    agent = VQALidaAgent(ToyEmbedder())
+    perceive(agent, VQAEnvironment([BLUE_Q]))
+    action(agent, "support:periphery").execute(agent.csm, [])
+    assert strongest_answer(agent.csm.get_all_nodes()) is None
+
+
+def test_debug_session_records_a_cycle():
+    """The debug viewer's session runs real agent cycles and records their internals."""
+    from gemma_vqa_agent.debug_viewer import DebugSession, describe
+
+    session = DebugSession(VQALidaAgent(ToyEmbedder()), VQAEnvironment([BLUE_Q, BLUE_Q]))
+    rec = session.step()
+    assert rec["cycle"] == 1 and rec["bounds"] == CENTER_BOX
+    assert {c["name"] for c in rec["codelets"]} == {"scene", "fixation", "integration", "hypothesis", "answer"}
+    assert rec["winner"][0] in {"scene", "fixation"} and "selection" in rec and rec["targets"]
+    assert "ATTENTION CODELETS" in describe(rec)
+    while session.step() is not None:
+        pass
+    assert len(session.env.results) == 2
+
+
+def test_latest_fixation_is_the_most_active():
+    """The newest fixation node is found by activation: older ones have decayed in the CSM."""
+    from gemma_vqa_agent.actions import latest_fixation
+
+    agent = VQALidaAgent(ToyEmbedder())
+    env = VQAEnvironment([BLUE_Q])
+    perceive(agent, env)
+    perceive(agent, env, {"eye": BLUE_BOX})
+    fixations = [n for n in agent.csm.get_all_nodes() if isinstance(n, FixationNode)]
+    newest = max(fixations, key=lambda f: f.meta["cycle"])
+    assert latest_fixation(agent.csm.get_all_nodes()) is newest
+    assert newest.activation > min(f.activation for f in fixations)
+
+
+def test_selectable_actions_follow_the_broadcast_types():
+    """Each broadcast only offers the actions whose scheme context shares a node type with it."""
+    agent = VQALidaAgent(ToyEmbedder())
+    perceive(agent, on_circle())
+    nodes = agent.csm.get_all_nodes()
+    pm = agent.procedural_memory
+    names = lambda broadcast: {u.action.name for u in pm.candidates(broadcast)}  # noqa: E731
+    scene = agent._scene_focus(agent.csm)[0]
+    fixation = agent._fixation_focus(agent.csm)[0]
+    hypothesis = agent._hypothesis_focus(agent.csm)[0]
+    assert names(scene) == {"zoom:question", "look:question", "support:periphery", "support:situation"}
+    assert names(fixation) == {"zoom:question", "look:question", "support:fixation", "support:situation"}
+    assert names(hypothesis) == {"zoom:hypotheses", "look:hypotheses", "support:fixation", "support:situation"}
+    assert names([n for n in nodes if isinstance(n, AnswerNode)]) == set()
+
+
+def test_deterministic_runs_repeat_exactly():
+    """With ``deterministic=True`` two agents with the same seed produce identical traces."""
+    def run():
+        agent = VQALidaAgent(ToyEmbedder(min_blob_fraction=0.02), VQAConfig(seed=3, deterministic=True))
+        agent.run(VQAEnvironment(synthetic_samples(6, seed=1)), learn=True)
+        return [(t["episode"], t["bounds"], t["action"], t["commands"]) for t in agent.trace]
+    first = run()
+    for _ in range(3):
+        junk = [object() for _ in range(1000)]  # shift memory addresses between runs  # noqa: F841
+        assert run() == first
