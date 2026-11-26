@@ -24,24 +24,41 @@ def get_most_recent_nodes(csm):
 DEFAULT_ATTENTION_CODELET = get_most_recent_nodes
 
 class AttentionCodelet(Codelet):
-    def __init__(self, focus_function=DEFAULT_ATTENTION_CODELET):
+    """Form coalitions, sitting out for refractory_cycles after a win."""
+
+    def __init__(self, focus_function=DEFAULT_ATTENTION_CODELET, refractory_cycles: int = 2,
+                 activation: float = 1.0, name: str | None = None):
       self.logger = get_logger(self.__class__.__name__) 
 
-      super().__init__()
+      super().__init__(name=name)
       if not callable(focus_function):
         raise ValueError("focus_function must be a function")
       self.focus_function = focus_function
+      self.activation = activation
+      self.refractory_cycles = refractory_cycles
+      self.refractory = 0
 
       self.logger.debug(f"Initialized with focus_function={focus_function.__name__}")
     
     def __repr__(self) -> str:
       return f"AttentionCodelet(focus_function={self.focus_function.__name__})"
 
-    def run(self, csm) -> Coalition:
+    def run(self, csm) -> Coalition | None:
       self.logger.debug(f"Running attention codelet with focus_function={self.focus_function.__name__}")
+      if self.refractory > 0:
+        self.refractory -= 1
+        return None
       return self.form_coalition(csm)
 
-    def form_coalition(self, csm) -> Coalition:
+    def won(self):
+      """Start the refractory period after a broadcast."""
+      self.refractory = self.refractory_cycles
+
+    def reset(self):
+      """End the refractory period."""
+      self.refractory = 0
+
+    def form_coalition(self, csm) -> Coalition | None:
       coalition = Coalition(nodes=[], attention_codelet=self)
       focus_nodes, activation = self.focus_function(csm)
       if not focus_nodes:

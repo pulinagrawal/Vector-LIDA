@@ -2,6 +2,10 @@ from lidapy.utils import Decayable, get_logger
 
 logger = get_logger(__name__)
 
+def is_refractory(codelet) -> bool:
+    """Return whether a codelet is currently refractory."""
+    return getattr(codelet, "refractory", 0) > 0
+
 class Coalition:
     def __init__(self, nodes, attention_codelet):
         self.logger = get_logger(self.__class__.__name__)
@@ -79,6 +83,8 @@ broadcast
 '''
 
 class GlobalWorkspace(Decayable):
+    """Compete coalitions, consuming winners and making their codelets refractory."""
+
     def __init__(self, attention_codelets=None, broadcast_receivers=None):
         self.coalitions = []
         Decayable.__init__(self, self.coalitions)
@@ -115,17 +121,30 @@ class GlobalWorkspace(Decayable):
     def run(self, csm):
         self.logger.debug("Running Global Workspace cycle")
         self.decay()
+        # Withdraw stale coalitions before a codelet's final refractory tick reaches zero.
+        self.coalitions[:] = [c for c in self.coalitions if not is_refractory(c.attention_codelet)]
         for attention_codelet in self.attention_codelets:
             coalition = attention_codelet.run(csm)
             self.receive_coalition(coalition)
+        self.coalitions[:] = [c for c in self.coalitions if not is_refractory(c.attention_codelet)]
         
         winning_coalition = self.competition()
         if winning_coalition is None:  
             self.logger.debug("No winning coalition")
             return None
-            
+
+        self.coalitions.remove(winning_coalition)
+        if hasattr(winning_coalition.attention_codelet, "won"):
+            winning_coalition.attention_codelet.won()
         self.logger.info(f"Broadcasting coalition with {len(winning_coalition.nodes)} nodes")
         for broadcast_receiver in self.broadcast_receivers:
             self.logger.debug(f"Broadcasting to {broadcast_receiver.__class__.__name__}")
             broadcast_receiver.receive_broadcast(winning_coalition)
         return winning_coalition
+
+    def reset(self):
+        """Empty the workspace and end its codelets' refractory periods."""
+        self.coalitions.clear()
+        for codelet in self.attention_codelets:
+            if hasattr(codelet, "reset"):
+                codelet.reset()
