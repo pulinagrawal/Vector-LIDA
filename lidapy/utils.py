@@ -1,7 +1,6 @@
-from numpy import isin
 import randomname
 import logging
-from abc import abstractmethod, ABC
+import numpy as np
 import copy
 
 # Configure logging
@@ -145,12 +144,7 @@ class Node:
     def similarity(self, other_node):
         return self.__class__.similarity_function(self, other_node)
 
-    def combine_features(self, other_node):
-            features = self.__class__.combine_features_function(self, other_node)
-            self.features = features if isinstance(features, list) else features.squeeze(0).tolist()
-        
     def copy(self):
-        self.features = self.features.tolist() if not isinstance(self.features, list) else self.features
         return copy.deepcopy(self)
 
     def combine_nodes(nodes, type='node'):
@@ -181,3 +175,27 @@ def link_nodes(node1, node2):
     node1.links.append(node2)
     node2.links.append(node1)
     logger.debug(f"Linked nodes: {node1} <-> {node2}")
+
+class VectorNode(Node):
+    def __init__(self, content, activation, features=None, tags=None, links=None):
+        super().__init__(content, activation, tags, links)
+        self.features = features  # Vector representation of the node's content
+
+    def __repr__(self) -> str:
+        return f"VectorNode(content={str(self.content)}, activation={self.activation}, features={self.features})"
+
+    def combine_features(self, other_node):
+            features = self.__class__.combine_features_function(self, other_node)
+            self.features = features if isinstance(features, list) else features.squeeze(0).tolist()
+        
+    def copy(self):
+        self.features = self.features.tolist() if not isinstance(self.features, list) else self.features
+        return copy.deepcopy(self)
+
+    @classmethod
+    def similarity_function(cls, one_node, other_node):
+        if not isinstance(one_node, cls) or not isinstance(other_node, cls):
+            raise TypeError("Both nodes must be instances of VectorNode")
+        if one_node.features is None or other_node.features is None:
+            return 0.0
+        return one_node.features.dot(other_node.features) / (np.linalg.norm(one_node.features) * np.linalg.norm(other_node.features))

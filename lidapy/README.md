@@ -66,18 +66,20 @@ workspace returns `None` when there is no eligible coalition.
 Set `AttentionCodelet(focus_function, refractory_cycles=0)` to disable the
 refractory period for a codelet, or choose another duration. Call
 `GlobalWorkspace.reset()` to clear coalitions and refractory periods between
-episodes. The earlier `RefractoryAttentionCodelet` and
-`RefractoryGlobalWorkspace` names in `lidapy.attention` remain available.
+episodes.
 
 ### Motor Plans
-Motor plans emit sequences of motor commands based on the current state of the sensor data as defined by the dorsal stream input.
+Motor plans emit motor commands based on the dorsal stream input (the current sensory parameters) and the
+conscious broadcast, which the Global Workspace delivers to the `SensoryMotorSystem`. A policy is always called as
+`policy(dorsal_update, broadcast)`. A plain function's `return` is one command that ends the plan; a generator emits
+one command per `yield` and ends the plan when it returns.
 
 Define motor plans in the following format:
 
 ```python
 actuators = [{'name': 'move'}]
 actions = ['left', 'right', 'up', 'down']
-def random_move(dorsal_update):
+def random_move(dorsal_update, broadcast):
     # Your random move logic here
     return {'move': random.choice(range(len(actions)))}
 

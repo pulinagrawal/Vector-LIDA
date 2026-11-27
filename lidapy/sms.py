@@ -17,9 +17,10 @@ class MotorPlanExecution:
         self.selected_plan = None
         self.logger.debug("Initialized motor plan execution")
 
-    def run(self, selected_motor_plan, dorsal_update):
+    def run(self, selected_motor_plan, dorsal_update, broadcast=None):
         self.selected_plan = selected_motor_plan
         self.dorsal_update = dorsal_update
+        self.broadcast = broadcast or []
         if self.current_plans is None:
             self.logger.warning("No current plans available")
             return None
@@ -27,16 +28,21 @@ class MotorPlanExecution:
             self.current_plans.append(selected_motor_plan)
             self.logger.debug(f"Added new motor plan: {selected_motor_plan.name}")
 
-        for plan in self.current_plans:
+        for plan in list(self.current_plans):
             try:
-                plan.emit_command(self.dorsal_update)
+                plan.emit_command(self.dorsal_update, self.broadcast)
             except StopIteration:
                 self.current_plans.remove(plan)
                 self.logger.debug(f"Removed completed plan: {plan.name}")
-        
+                if plan is selected_motor_plan:
+                    # It was selected again just as its previous run ended: start a new run.
+                    self._restart(plan)
+
         subsumption_winner = self._run_subsumption()
         if subsumption_winner is None:
             self.logger.debug(f"No subsumption winner, using selected plan: {self.selected_plan.name}")
+            # If the selected plan ended and its restart emitted nothing (a warning was raised),
+            # this is still its last command.
             return self.selected_plan.get_current_command()
 
         self.logger.debug(f"Subsumption winner: {subsumption_winner.name}")
@@ -44,6 +50,14 @@ class MotorPlanExecution:
         # TODO: at some point we should make it such that results from different motor plans can be merged
         return current_commands
     
+    def _restart(self, plan):
+        """Run an ended plan again from the start, keeping it active unless it ends at once."""
+        try:
+            plan.emit_command(self.dorsal_update, self.broadcast)
+            self.current_plans.append(plan)
+        except StopIteration:
+            self.logger.debug(f"Plan {plan.name} ended immediately on restart")
+
     def _run_subsumption(self):
         pass
 
@@ -182,8 +196,18 @@ class SensoryMotorMemory:
         return None
 
 class SensoryMotorSystem:
+    '''Turns the selected motor plan into motor commands.
+
+    It is a Global Workspace broadcast receiver: register it in
+    ``GlobalWorkspace(broadcast_receivers=[...])`` and the conscious broadcast is
+    stored here and handed, together with the dorsal update, to every motor plan
+    that runs, as ``policy(dorsal_update, broadcast)``.
+    '''
     def __init__(self, actuators, motor_plans, sensory_motor_memory=None, motor_plan_execution=None):
         self.logger = get_logger(self.__class__.__name__)
+        self.broadcast = []
+        self.current_motor_plan = None
+        self.current_motor_commands = None
         if motor_plan_execution is None:
             motor_plan_execution = MotorPlanExecution(actuators)
         if sensory_motor_memory is None:
@@ -194,6 +218,22 @@ class SensoryMotorSystem:
         self.actuators = actuators
         self.actuator_names = [actuator['name'] for actuator in actuators]
         self.logger.debug("Initialized sensory motor system")
+
+    def receive_broadcast(self, coalition):
+        """Store the conscious broadcast for the motor plans of this cycle."""
+        self.broadcast = list(coalition.get_nodes()) if coalition is not None else []
+
+    def execute(self, motor_plan, dorsal_update):
+        """Run a motor plan already chosen by action selection.
+
+        The plan receives the dorsal update and the last conscious broadcast.
+
+        Returns:
+            The motor commands, a dict keyed by actuator name (or ``None``).
+        """
+        self.current_motor_plan = motor_plan
+        self.current_motor_commands = self.motor_plan_execution.run(motor_plan, dorsal_update, self.broadcast)
+        return self.current_motor_commands
 
     def run(self, selected_behavior :Behavior=None, dorsal_update=None, winning_coalition=None):
         selected_motor_plan = None
@@ -209,13 +249,8 @@ class SensoryMotorSystem:
             self.sensory_motor_memory.learn(self.current_motor_plan, dorsal_update)
             self.logger.debug(f"No plan selected, randomly chose: {self.current_motor_plan.name}")
 
-        self.current_motor_commands = self.motor_plan_execution.run(self.current_motor_plan, dorsal_update)
-
-        # Check if the motor commands are valid
-        for actuator in self.current_motor_commands:
-            if actuator not in self.actuator_names:
-                self.logger.warning(f"Actuator {actuator} not in {self.actuators}")
-
+        self.current_motor_commands = self.motor_plan_execution.run(self.current_motor_plan, dorsal_update,
+                                                                    self.broadcast)
         self.logger.info(f"Executing motor commands: {self.current_motor_commands}")
     
     def get_motor_commands(self):
