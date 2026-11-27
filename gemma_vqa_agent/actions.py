@@ -15,9 +15,10 @@ look:question       motor plan       QuestionNode              fixate the region
                                                                most similar to the question (lands
                                                                at half-image scale)
 look:hypotheses     motor plan       HypothesisNode            same, best match to any hypothesis
-support:fixation    internal action  FixationNode              strengthen the AnswerNode of the
-                                                               hypothesis most similar to the
-                                                               newest conscious fixation
+support:fixation    internal action  QuestionNode,             strengthen the AnswerNode of the
+                                     FixationNode              hypothesis most similar to the
+                                                               newest conscious fixation aligned
+                                                               with the conscious question
 support:periphery   internal action  PeripheryNode             same, cued by the whole-scene periphery
 support:situation   internal action  QuestionNode,             same, cued by a composite of the
                                      FixationNode              question and every fixation that has
@@ -36,9 +37,11 @@ the broadcast nodes of that type.
 
 ``support`` builds the answer as a CSM structure by passing activation from a
 conscious cue to a hypothesis. For cue node ``c`` (activation ``a_c``) and
-hypotheses ``h_1..h_K``::
+hypotheses ``h_1..h_K``, the cue is first aligned with the conscious question
+node(s) ``q`` (except for the situation cue, which already contains the question)::
 
-    p   = softmax(cos(c, h_k) / temperature)
+    c'  = normalize(c + q)
+    p   = softmax(cos(c', h_k) / temperature)
     inc = a_c * gain * (p_best - 1/K) * K / (K - 1)   # 0 for a flat match
 
 The ``AnswerNode`` of the best hypothesis gains ``inc``, up to a cap of 1.0. It is
@@ -75,7 +78,7 @@ from lidapy.internal_actions import InternalAction
 from lidapy.procedural_learning import Reflex
 from lidapy.ps import SchemeUnit
 
-from gemma_vqa_agent.embedders import Embedder
+from gemma_vqa_agent.embedders import Embedder, l2_normalize
 from gemma_vqa_agent.nodes import (AnswerNode, FixationNode, HypothesisNode, PeripheryNode,
                                    QuestionNode, RegionNode)
 from gemma_vqa_agent.perception import ActivePerception
@@ -118,7 +121,7 @@ def saccade_plan(name: str, cue_type: type, source: str) -> MotorPlan:
         source: ``"fovea"`` (zoom into the current view) or ``"periphery"`` (look elsewhere).
 
     Returns:
-        A broadcast-using :class:`MotorPlan` that emits ``{"eye": box}``, or
+        A :class:`MotorPlan` that emits ``{"eye": box}``, or
         ``{"eye": None}`` (no-op) if the broadcast has no cue or the dorsal update
         has no target (e.g. zoomed in as far as allowed).
     """
@@ -128,7 +131,7 @@ def saccade_plan(name: str, cue_type: type, source: str) -> MotorPlan:
         best = select_target(targets, cues)
         return {"eye": None if best is None else best.box}
     policy.__name__ = name
-    return MotorPlan(name, policy, uses_broadcast=True)
+    return MotorPlan(name, policy)
 
 
 def select_target(targets: list, cues: list):
@@ -141,7 +144,7 @@ def select_target(targets: list, cues: list):
 # -- support (internal: builds the answer structure in the CSM) ----------------------
 
 def support_action(name: str, cue: Callable[[object, list], tuple[np.ndarray, float] | None],
-                   temperature: float, gain: float) -> InternalAction:
+                   temperature: float, gain: float, align_with_question: bool = True) -> InternalAction:
     """An internal action that strengthens the AnswerNode best matching a cue.
 
     Args:
@@ -150,6 +153,9 @@ def support_action(name: str, cue: Callable[[object, list], tuple[np.ndarray, fl
             cue, or ``None`` if the cue is not available.
         temperature: Softmax temperature over hypothesis similarities.
         gain: Maximum activation added by one fully confident support.
+        align_with_question: If true, the cue is aligned with the QuestionNode(s) in the
+            broadcast (their normalised sum) before it is matched against the
+            hypotheses. Set it false for cues that already contain the question.
     """
     def operation(csm, broadcast_nodes):
         found = cue(csm, broadcast_nodes)
@@ -157,6 +163,11 @@ def support_action(name: str, cue: Callable[[object, list], tuple[np.ndarray, fl
         if found is None or len(hyps) < 2:
             return []
         c, strength = found
+        # Align the cue with the conscious question: the hypothesis that gets support is the
+        # one most similar to the question+cue composite, not to the cue alone.
+        questions = _of(broadcast_nodes, QuestionNode)
+        if align_with_question and questions:
+            c = l2_normalize(np.sum([c, *(q.features for q in questions)], axis=0))
         sims = np.array([float(c @ h.features) for h in hyps])
         p = np.exp((sims - sims.max()) / temperature)
         p /= p.sum()
@@ -174,6 +185,8 @@ def support_action(name: str, cue: Callable[[object, list], tuple[np.ndarray, fl
         node.activation = min(1.0, node.activation + inc)
         if cue_node is not None:
             node.links.append(cue_node)
+        if align_with_question:
+            node.links.extend(q for q in questions if q not in node.links)
         return created
     return InternalAction(name, operation)
 
@@ -226,8 +239,9 @@ def build_actions(embedder: Embedder, perception: ActivePerception, conscious_fi
         # SchemeUnit(context=[PeripheryNode()],
         #            action=support_action("support:periphery", periphery_cue, temperature, gain)),
         # SchemeUnit(context=[QuestionNode(), FixationNode()],
-        #            action=support_action("support:situation", situation_cue, temperature, gain)),
+        #            action=support_action("support:situation", situation_cue, temperature, gain,
+        #                                         align_with_question=False)),
     ]
     report = Reflex(lambda nodes: any(isinstance(n, AnswerNode) for n in nodes),
-                    MotorPlan("report", report_policy, uses_broadcast=True), name="report")
+                    MotorPlan("report", report_policy), name="report")
     return actions, report
