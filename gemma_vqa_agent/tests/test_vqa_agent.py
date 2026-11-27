@@ -1,7 +1,8 @@
 """Offline tests for the EmbeddingGemma 2 VQA agent (toy embedder).
 
 These check the mechanics: perception, cue-directed actions, the answer being
-built in the CSM and reported only once conscious, and the learning loop.
+built in the CSM and reported only once conscious, and the LIDA procedural pipeline
+(procedural memory → action selection → behavior → sensory motor system).
 Set RUN_EMBEDDINGGEMMA2=1 to also run a small training run with the real
 ``google/embeddinggemma-2`` model.
 """
@@ -15,6 +16,7 @@ from PIL import Image, ImageDraw
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from lidapy.internal_actions import is_internal  # noqa: E402
+from lidapy.ps import Behavior, SchemeUnit  # noqa: E402
 
 from gemma_vqa_agent.actions import strongest_answer  # noqa: E402
 from gemma_vqa_agent.agent import VQAConfig, VQALidaAgent  # noqa: E402
@@ -52,9 +54,15 @@ def perceive(agent, env, commands=None):
     return stimuli
 
 
+def scheme(agent, name):
+    """The agent's innate scheme whose action has the given name."""
+    return next(s for s in agent.procedural_system.pm.schemes
+                if isinstance(s, SchemeUnit) and s.action.name == name)
+
+
 def action(agent, name):
     """The agent's action object with the given name."""
-    return next(u.action for u in agent.procedural_memory.innate if u.action.name == name)
+    return scheme(agent, name).action
 
 
 def test_boxes_are_overlapping_halves():
@@ -140,7 +148,8 @@ def test_answer_is_reported_only_once_conscious():
     agent.gw.reset()
     winner = agent.gw.run(agent.csm)
     assert weak in winner.get_nodes()
-    act = agent.procedural_memory.select(winner.get_nodes())
+    behavior = agent.procedural_system.run(winner)
+    act = behavior.find_action(winner)
     assert act.name == "report"
     assert act.emit_command([], winner.get_nodes()) == {"answer": "square"}
 
@@ -161,16 +170,23 @@ def test_broadcast_reaches_motor_plans_through_sensory_motor_system():
     """The GW broadcast is delivered to the SMS; a saccade uses it to filter dorsal targets, and needs it."""
     agent = VQALidaAgent(ToyEmbedder())
     perceive(agent, VQAEnvironment([BLUE_Q], start_bounds=CENTER_BOX))
-    sms, look = agent.sensory_motor_system, action(agent, "look:question")
+    sms = agent.sensory_motor_system
     dorsal = agent.perception.dorsal_update()
-    sms.reset()
-    assert sms.execute(look, dorsal) == {"eye": None}            # no broadcast, no cue: no saccade
     winner = agent.gw.run(agent.csm)
     assert sms.broadcast == winner.get_nodes()                   # the GW delivered the broadcast
+    behavior = Behavior(scheme(agent, "look:question"), winner)
+
+    def run():
+        sms.run(selected_behavior=behavior, dorsal_update=dorsal, winning_coalition=winner)
+        return sms.get_motor_commands()
+
+    sms.broadcast = []
+    assert run() == {"eye": None}                                # no broadcast, no cue: no saccade
+    sms.receive_broadcast(winner)
     cues = [n.features for n in winner.get_nodes() if isinstance(n, QuestionNode)]
     looks = [r for r in dorsal if r.source == "periphery"]
     expected = max(looks, key=lambda r: max(float(c @ r.features) for c in cues)).box if cues else None
-    assert sms.execute(look, dorsal) == {"eye": expected}
+    assert run() == {"eye": expected}
 
 
 def test_situation_composes_conscious_fixations():
@@ -188,28 +204,46 @@ def test_situation_composes_conscious_fixations():
 def test_internal_actions_send_no_motor_command():
     """A cycle that runs an internal action returns no environment command."""
     agent = VQALidaAgent(ToyEmbedder())
-    agent.procedural_memory.select = lambda nodes: action(agent, "support:periphery")
+    agent.procedural_system.run = lambda coalition: Behavior(scheme(agent, "support:fixation"), coalition)
     assert agent.step(VQAEnvironment([BLUE_Q]).execute(None)) is None
 
 
 def test_training_loop_learns_schemes_and_terminates():
-    """Training answers every question within the cap and learns context-specific schemes."""
+    """Training answers every question within the cap, and the built-in procedural learning adds schemes."""
     agent = VQALidaAgent(ToyEmbedder(min_blob_fraction=0.02))
+    innate = len(agent.procedural_system.pm.schemes)
     results = agent.run(VQAEnvironment(synthetic_samples(15, seed=3)), learn=True)
     cap = agent.config.max_cycles_per_episode
-    assert len(results) == 15 and agent.procedural_memory.learned
+    assert len(results) == 15 and len(agent.procedural_system.pm.schemes) > innate
     assert all(len([t for t in agent.trace if t["episode"] == r["index"]]) <= cap for r in results)
     assert len(agent.run(VQAEnvironment(synthetic_samples(5, seed=99)), learn=False)) == 5
 
 
-def test_timeouts_are_punished():
-    """An episode that hits the cycle cap is rewarded -1 even if the fallback answer is right."""
+def test_timeouts_report_a_fallback_answer():
+    """An episode that hits the cycle cap still answers."""
     agent = VQALidaAgent(ToyEmbedder(), VQAConfig(max_cycles_per_episode=1))
-    rewards = []
-    pm = agent.procedural_memory
-    pm.reward = lambda r: (rewards.append(r), pm.end_episode())
-    agent.run(VQAEnvironment([BLUE_Q, BLUE_Q]), learn=True)
-    assert rewards == [-1.0, -1.0]
+    results = agent.run(VQAEnvironment([BLUE_Q, BLUE_Q]), learn=True)
+    assert len(results) == 2 and all(r["answer"] in BLUE_Q.choices for r in results)
+    assert len(agent.trace) == 2
+
+
+def test_cycle_goes_through_the_procedural_pipeline():
+    """A motor plan's behavior is selected by the procedural system and run by the sensory motor system."""
+    agent = VQALidaAgent(ToyEmbedder())
+    selected, ran = [], []
+    ps_run, sms_run = agent.procedural_system.run, agent.sensory_motor_system.run
+    agent.procedural_system.run = lambda coalition: selected.append(ps_run(coalition)) or selected[-1]
+    agent.sensory_motor_system.run = lambda **kw: (ran.append(kw["selected_behavior"]), sms_run(**kw))
+    env = VQAEnvironment([BLUE_Q])
+    commands, stimuli = None, None
+    for _ in range(agent.config.max_cycles_per_episode):
+        stimuli = env.execute(commands)
+        if stimuli.get("done"):
+            break
+        commands = agent.step(stimuli)
+    assert selected and all(isinstance(b, Behavior) for b in selected)
+    assert ran and all(b in selected for b in ran)
+    assert all(not is_internal(b.scheme.action_stream[0].action) for b in ran)
 
 
 @pytest.mark.skipif(os.environ.get("RUN_EMBEDDINGGEMMA2") != "1",
@@ -276,20 +310,24 @@ def test_latest_fixation_is_the_most_active():
     assert newest.activation > min(f.activation for f in fixations)
 
 
-def test_selectable_actions_follow_the_broadcast_types():
-    """Each broadcast only offers the actions whose scheme context shares a node type with it."""
+def test_innate_schemes_match_the_broadcast_by_type():
+    """An innate scheme's empty context nodes match only by type: ``type_match`` per type present."""
+    from lidapy.global_workspace import Coalition
+
     agent = VQALidaAgent(ToyEmbedder())
     perceive(agent, on_circle())
-    nodes = agent.csm.get_all_nodes()
-    pm = agent.procedural_memory
-    names = lambda broadcast: {u.action.name for u in pm.candidates(broadcast)}  # noqa: E731
+    t = SchemeUnit.type_match
+    codelet = agent.gw.attention_codelets[0]
+    score = lambda name, nodes: scheme(agent, name).get_context_match_score(Coalition(nodes, codelet))  # noqa: E731
     scene = agent._scene_focus(agent.csm)[0]
     fixation = agent._fixation_focus(agent.csm)[0]
     hypothesis = agent._hypothesis_focus(agent.csm)[0]
-    assert names(scene) == {"zoom:question", "look:question", "support:periphery", "support:situation"}
-    assert names(fixation) == {"zoom:question", "look:question", "support:fixation", "support:situation"}
-    assert names(hypothesis) == {"zoom:hypotheses", "look:hypotheses", "support:fixation", "support:situation"}
-    assert names([n for n in nodes if isinstance(n, AnswerNode)]) == set()
+    assert score("zoom:question", scene) == pytest.approx(t)
+    assert score("zoom:hypotheses", scene) == pytest.approx(0.0)
+    assert score("support:fixation", scene) == pytest.approx(t / 2)
+    assert score("support:fixation", fixation) == pytest.approx(t)
+    assert score("look:hypotheses", hypothesis) == pytest.approx(t)
+    assert score("report", hypothesis) == pytest.approx(0.0)
 
 
 def test_deterministic_runs_repeat_exactly():

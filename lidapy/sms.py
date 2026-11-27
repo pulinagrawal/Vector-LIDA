@@ -223,18 +223,6 @@ class SensoryMotorSystem:
         """Store the conscious broadcast for the motor plans of this cycle."""
         self.broadcast = list(coalition.get_nodes()) if coalition is not None else []
 
-    def execute(self, motor_plan, dorsal_update):
-        """Run a motor plan already chosen by action selection.
-
-        The plan receives the dorsal update and the last conscious broadcast.
-
-        Returns:
-            The motor commands, a dict keyed by actuator name (or ``None``).
-        """
-        self.current_motor_plan = motor_plan
-        self.current_motor_commands = self.motor_plan_execution.run(motor_plan, dorsal_update, self.broadcast)
-        return self.current_motor_commands
-
     def run(self, selected_behavior :Behavior=None, dorsal_update=None, winning_coalition=None):
         selected_motor_plan = None
         if winning_coalition is not None and selected_behavior is not None:

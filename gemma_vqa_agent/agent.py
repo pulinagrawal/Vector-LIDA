@@ -29,22 +29,17 @@ Cognitive cycle (one per environment step):
    then decay at ``csm_decay`` per cycle. An answer becomes conscious when its
    support beats the perceptual coalitions. That is the agent's
    "confidence", and it is reached more easily as the percepts fade.
-3. **Procedural memory**
-   (:class:`lidapy.procedural_learning.LearningProceduralMemory`) selects an
-   action for the broadcast:
-
-   * an answer in the broadcast triggers the innate ``report`` reflex;
-   * otherwise, among the actions whose expected node types are in the
-     broadcast, a learned, context-specific scheme or stream (or an innate
-     default) picks a cue-directed eye movement (``zoom`` or ``look``) or a ``support`` internal action
-     (:mod:`gemma_vqa_agent.actions`).
-4. **Action:** internal actions run on the CSM, and no motor command is sent
-   that cycle. Motor plans emit ``{"eye": box}`` or ``{"answer": ...}`` to the
-   environment.
-5. **Learning:** when the environment reports correctness, procedural memory
-   receives reward +1/-1 for the episode. It creates and reinforces
-   context-specific schemes, and chunks rewarded sequences into behaviour
-   streams.
+3. **Procedural system** (:class:`lidapy.ps.ProceduralSystem`): procedural
+   memory finds the scheme that best matches the broadcast, it is instantiated
+   as a :class:`~lidapy.ps.Behavior`, and action selection selects a behavior.
+   The schemes are cue-directed eye movements (``zoom``, ``look``), a
+   ``support`` internal action and ``report`` (:mod:`gemma_vqa_agent.actions`).
+4. **Action:** the behavior's action is found. An internal action runs on the
+   CSM, and no motor command is sent that cycle. A motor plan's behavior goes to
+   the sensory motor system (:meth:`lidapy.sms.SensoryMotorSystem.run`), which
+   emits ``{"eye": box}`` or ``{"answer": ...}`` to the environment.
+5. **Learning:** lidapy's built-in procedural learning (in
+   :mod:`lidapy.ps`) runs every cycle while learning is on.
 
 Usage, from the repository root::
 
@@ -65,7 +60,7 @@ from lidapy.acs import AttentionCodelet
 from lidapy.global_workspace import GlobalWorkspace
 from lidapy.csm import CurrentSituationalModel
 from lidapy.internal_actions import is_internal
-from lidapy.procedural_learning import LearningProceduralMemory
+from lidapy.ps import ActionSelection, ProceduralMemory, ProceduralSystem
 from lidapy.sms import SensoryMotorSystem
 from lidapy.ss import SensoryMemory, SensorySystem
 from lidapy.utils import get_logger
@@ -98,23 +93,13 @@ class VQAConfig:
             go from the 1/2-size look boxes down to 1/4 and then 1/8 of the image.
         hypothesis_template: Format string with ``{question}`` and ``{choice}``.
         max_cycles_per_episode: After this many cycles the strongest AnswerNode is
-            reported (or the first choice, if there is none). A timed-out episode
-            is rewarded -1 whatever the outcome, so "never commit" isn't learned.
-        epsilon: Exploration probability during training.
-        learning_rate: Selectionist learning rate ``α``.
-        discount: Reward discount ``γ`` per step back in time.
-        merge_threshold: Context similarity needed for experience to merge into
-            (and to override) an existing scheme. Lower values generalise more.
-        stream_threshold: Context similarity needed for a running stream to continue.
+            reported (or the first choice, if there is none).
         deterministic: Keep CSM nodes in insertion order (:class:`OrderedCSM`), so
             ties (e.g. between equally good saccade targets) break the same way
             on every run and a seed reproduces a run exactly. ``False`` uses the
             stock CSM, whose ``set`` iterates in memory-address order and so varies
             between runs.
-        innate_activation: Base activation of the innate schemes; their score is
-            ``context_match × innate_activation`` (at most 0.01 × this), the bar a
-            learned scheme must beat.
-        seed: Seed for exploration and tie-breaking.
+        seed: Seed for the synthetic scenes.
     """
     deliberation_level: float = 0.6
     refractory_cycles: int = 2
@@ -125,12 +110,6 @@ class VQAConfig:
     min_box: float = 0.12
     hypothesis_template: str = DEFAULT_HYPOTHESIS_TEMPLATE
     max_cycles_per_episode: int = 12
-    epsilon: float = 0.1
-    learning_rate: float = 0.3
-    discount: float = 0.9
-    merge_threshold: float = 0.85
-    stream_threshold: float = 0.85
-    innate_activation: float = 0.25
     deterministic: bool = False
     seed: int = 0
 
@@ -194,15 +173,15 @@ class ConsciousContents:
 
 
 class VQALidaAgent:
-    """A LIDA agent that learns how to look and how to build an answer.
+    """A LIDA agent that looks at an image and builds an answer in its CSM.
 
     Args:
         embedder: Joint text/image embedder (EmbeddingGemma 2 or the toy).
         config: Hyper-parameters; defaults to ``VQAConfig()``.
 
     Attributes:
-        procedural_memory: The :class:`LearningProceduralMemory`. Its learned
-            schemes and streams persist across episodes and across :meth:`run` calls.
+        procedural_system: The :class:`~lidapy.ps.ProceduralSystem` (procedural memory
+            and action selection). Its schemes persist across episodes and :meth:`run` calls.
         trace: One dict per cycle: ``episode``, ``bounds`` (the fovea's), ``action``,
             ``answer_support`` (strongest AnswerNode as ``(answer, activation)``),
             ``commands``.
@@ -224,11 +203,11 @@ class VQALidaAgent:
 
         self.conscious = ConsciousContents()
         temperature = cfg.temperature if cfg.temperature is not None else embedder.default_temperature
-        actions, report = build_actions(embedder, p, self.conscious.fixations, temperature, cfg.support_gain)
+        actions = build_actions(embedder, p, self.conscious.fixations, temperature, cfg.support_gain)
         # The sensory motor system receives the broadcast and hands it, with the dorsal update, to motor plans.
         self.sensory_motor_system = SensoryMotorSystem(
             actuators=[{"name": "eye"}, {"name": "answer"}],
-            motor_plans=[s.action for s in actions if not is_internal(s.action)] + [report.action])
+            motor_plans=[s.action for s in actions if not is_internal(s.action)])
         codelets = [AttentionCodelet(focus, cfg.refractory_cycles, cfg.deliberation_level, name)
                     for name, focus in [("scene", self._scene_focus), ("fixation", self._fixation_focus),
                                         ("integration", self._integration_focus), ("hypothesis", self._hypothesis_focus)]]
@@ -237,10 +216,7 @@ class VQALidaAgent:
                                   broadcast_receivers=[self.conscious, self.sensory_motor_system])
         self.gw.decay_rate = 0.5  # stale coalitions fade fast
 
-        self.procedural_memory = LearningProceduralMemory(
-            actions, reflexes=[report], epsilon=cfg.epsilon, learning_rate=cfg.learning_rate,
-            discount=cfg.discount, merge_threshold=cfg.merge_threshold,
-            stream_threshold=cfg.stream_threshold, innate_activation=cfg.innate_activation, seed=cfg.seed)
+        self.procedural_system = ProceduralSystem(ProceduralMemory(schemes=actions), ActionSelection())
 
         self.episode = None
         self._cycles = 0
@@ -292,14 +268,15 @@ class VQALidaAgent:
 
     # -- cognitive cycle ---------------------------------------------------------------
     def _start_episode(self, episode):
-        """Clear episode state; learned procedural knowledge persists."""
+        """Clear episode state; procedural memory persists."""
         self.episode, self._cycles, self._timed_out = episode, 0, False
         self.perception.reset()
         self.csm.nodes.clear()
         self.gw.reset()
         self.conscious.nodes.clear()
-        self.sensory_motor_system.reset()
-        self.procedural_memory.end_episode()
+        # Behaviors are instantiated for this episode's broadcasts; last episode's must not be selected.
+        self.procedural_system.acs.behaviors.clear()
+        self.procedural_system.acs.active_behavior = None
 
     def step(self, stimuli):
         """Run one cognitive cycle.
@@ -308,9 +285,6 @@ class VQALidaAgent:
             Motor commands for the environment, or ``None`` (internal action,
             environment done, or nothing conscious).
         """
-        feedback = stimuli.get("feedback")
-        if feedback and feedback.get("correct") is not None:
-            self.procedural_memory.reward(1.0 if feedback["correct"] and not self._timed_out else -1.0)
         if stimuli.get("done"):
             return None
         if stimuli["episode"] != self.episode:
@@ -322,14 +296,18 @@ class VQALidaAgent:
         commands, action = None, None
         if coalition is not None:
             broadcast = coalition.get_nodes()
-            action = self.procedural_memory.select(broadcast)
+            behavior = self.procedural_system.run(coalition)
+            action = behavior.find_action(coalition) if behavior is not None else None
             if is_internal(action):
                 action.execute(self.csm, broadcast)
             elif action is not None:
                 # The SMS already holds the broadcast (it is a GW broadcast receiver); it gives the plan
                 # the dorsal update (this cycle's saccade targets, straight from perception) and the
                 # broadcast, whose nodes are the cues that filter those targets.
-                commands = self.sensory_motor_system.execute(action, self.perception.dorsal_update())
+                self.sensory_motor_system.run(selected_behavior=behavior,
+                                              dorsal_update=self.perception.dorsal_update(),
+                                              winning_coalition=coalition)
+                commands = self.sensory_motor_system.get_motor_commands()
         if self._cycles >= self.config.max_cycles_per_episode and not (commands and commands.get("answer")):
             nodes = self.csm.get_all_nodes()
             best = strongest_answer(nodes)
@@ -349,13 +327,14 @@ class VQALidaAgent:
 
         Args:
             env: The environment.
-            learn: ``True`` trains (exploration + learning). ``False`` evaluates
-                greedily with procedural memory frozen.
+            learn: ``True`` runs lidapy's built-in procedural learning. ``False``
+                evaluates with procedural memory frozen.
 
         Returns:
             ``env.results``.
         """
-        self.procedural_memory.learning = learn
+        self.procedural_system.pm.learn = learn
+        self.procedural_system.is_learning = learn
         self.episode = None
         commands = None
         for _ in range(self.config.max_cycles_per_episode * len(env.samples) + 1):
@@ -372,7 +351,7 @@ def main(argv=None):
     Returns:
         Held-out accuracy.
     """
-    ap = argparse.ArgumentParser(description="LIDA VQA agent with learned active perception",
+    ap = argparse.ArgumentParser(description="LIDA VQA agent with active perception",
                                  formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     ap.add_argument("--train", type=int, default=60, help="training episodes (0 = untrained)")
     ap.add_argument("--test", type=int, default=30, help="held-out evaluation episodes")
@@ -382,8 +361,6 @@ def main(argv=None):
     ap.add_argument("--truncate-dim", type=int, default=None, choices=[768, 512, 256, 128])
     ap.add_argument("--toy-acuity", type=float, default=0.02,
                     help="toy embedder: min fraction of the view a blob must cover to be seen")
-    ap.add_argument("--merge-threshold", type=float, default=VQAConfig.merge_threshold)
-    ap.add_argument("--epsilon", type=float, default=VQAConfig.epsilon)
     ap.add_argument("--deterministic", action="store_true",
                     help="insertion-ordered CSM: the same seed reproduces a run exactly")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -395,14 +372,12 @@ def main(argv=None):
         embedder = make_embedder("ollama", model=args.ollama_model)
     else:
         embedder = make_embedder("toy", min_blob_fraction=args.toy_acuity)
-    agent = VQALidaAgent(embedder, VQAConfig(merge_threshold=args.merge_threshold, epsilon=args.epsilon,
-                                             seed=args.seed, deterministic=args.deterministic))
+    agent = VQALidaAgent(embedder, VQAConfig(seed=args.seed, deterministic=args.deterministic))
     if args.train:
         train_env = VQAEnvironment(synthetic_samples(args.train, seed=args.seed))
         agent.run(train_env, learn=True)
         print(f"[train] episodes={args.train} accuracy={train_env.accuracy():.3f}")
-    pm = agent.procedural_memory
-    print(f"[memory] learned schemes={len(pm.learned)} streams={len(pm.streams)}")
+    print(f"[memory] schemes={len(agent.procedural_system.pm.schemes)}")
 
     agent.trace.clear()
     test_env = VQAEnvironment(synthetic_samples(args.test, seed=args.seed + 10_000))

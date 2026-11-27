@@ -66,6 +66,18 @@ class Scheme:
         self.logger.debug(f"Returning best action {best_action} with score {best_score:.3f}")
         return best_action, best_score
         
+    #: Added to a node's similarity when the matched node has the context node's type.
+    type_match = 0.01
+
+    def node_match(self, context_node, node) -> float:
+        """Similarity of ``node`` to ``context_node``, plus ``type_match`` if they share a type.
+
+        An empty context node (e.g. ``FixationNode()``) has similarity 0 to anything,
+        so it scores ``type_match`` against a node of its type.
+        """
+        bonus = self.type_match if type(node) is type(context_node) else 0.0
+        return context_node.similarity(node) + bonus
+
     def get_context_match_score(self, coalition) -> float:
         if len(self.context) == 0:
             self.logger.debug("No context, returning default score 0.3")
@@ -73,7 +85,7 @@ class Scheme:
 
         match_score = 0
         for node in self.context:
-            scores = [node.similarity(n) for n in coalition.get_nodes()]
+            scores = [self.node_match(node, n) for n in coalition.get_nodes()]
             match_score += max(scores)
         match_score /= len(self.context)
         self.logger.debug(f"Context match score: {match_score:.3f}")
@@ -184,27 +196,45 @@ class ProceduralMemory:
         return best_scheme
 
 class Behavior:
+    '''A scheme instantiated for a winning coalition.
+
+    The behavior tracks where it is in the scheme's behavior stream: the stream's
+    actions are flattened in order (nested schemes expanded), ``position`` is
+    the current one, and :meth:`advance` moves to the next.
+    '''
     def __init__(self, scheme: Scheme, winning_coalition: Node):
         self.scheme = Scheme(context=winning_coalition.get_nodes(), action_stream=scheme.action_stream) # type: ignore
         self.activation = scheme.get_match_score(winning_coalition)  # Initial activation based on match score
-    
-    def __repr__(self) -> str:
-        return f"Behavior(scheme={self.scheme}, activation={self.activation:.3f})"
-    
-    def find_action(self, winning_coalition):
-        best_scheme = self.scheme
-        best_score = -float('inf')
+        self.stream = list(self._flatten(scheme.action_stream))
+        self.position = 0
 
-        # Iterate through the action stream to find the best matching scheme
-        while not isinstance(best_scheme, SchemeUnit):
-            for scheme in best_scheme.action_stream:
-                # If the scheme is a SchemeUnit, extract its scheme (which is a MotorPlan)
-                match_score = scheme.get_context_match_score(winning_coalition)
-                if match_score > best_score:
-                    best_score = match_score
-                    best_scheme = scheme
-        
-        return best_scheme.action
+    def __repr__(self) -> str:
+        return f"Behavior(scheme={self.scheme}, activation={self.activation:.3f}, position={self.position}/{len(self.stream)})"
+
+    @staticmethod
+    def _flatten(action_stream):
+        for item in action_stream:
+            if isinstance(item, SchemeUnit):
+                yield item.action
+            elif isinstance(item, Scheme):
+                yield from Behavior._flatten(item.action_stream)
+            else:  # a bare action, e.g. from Scheme.from_motor_plan
+                yield item
+
+    def find_action(self, winning_coalition=None):
+        '''The action at the current position of the stream (``None`` once the stream is finished).'''
+        return self.stream[self.position] if self.position < len(self.stream) else None
+
+    def advance(self) -> bool:
+        '''Move to the next action of the stream. Returns ``False`` if the stream is finished.'''
+        self.position += 1
+        return not self.is_finished()
+
+    def is_finished(self) -> bool:
+        return self.position >= len(self.stream)
+
+    def restart(self):
+        self.position = 0
     
 
 class ActionSelection(Decayable):
@@ -230,7 +260,12 @@ class ActionSelection(Decayable):
         if instantiated_behavior is not None:
             self.behaviors.append(instantiated_behavior)
             self.logger.debug(f"Added new behavior {instantiated_behavior}")
+        # A behavior whose stream is not finished keeps running: it moves to its next action.
+        if self.active_behavior is not None and self.active_behavior.advance():
+            self.logger.info(f"Continuing behavior stream {self.active_behavior}")
+            return self.active_behavior
         selected_behavior = self.select_behavior()
+        selected_behavior.restart()
         self.active_behavior = selected_behavior
         return selected_behavior
 

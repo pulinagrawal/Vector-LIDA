@@ -25,13 +25,14 @@ support:situation   internal action  QuestionNode,             same, cued by a c
                                                                been conscious this episode (strength
                                                                = their mean current activation)
 report              motor plan       AnswerNode                ``{"answer": ...}`` for the AnswerNode
-                    (reflex)                                   in the conscious broadcast
+                                                               in the conscious broadcast
 ==================  ===============  ========================  ======================================
 
 "Scheme expects" is the innate scheme's context: empty nodes (e.g.
-``FixationNode()``) of the node types the action is about. The action is
-selectable only if the conscious broadcast shares at least one of those types,
-and each type present adds only a small match (0.01). The cue of a
+``FixationNode()``) of the node types the action is about. An empty node has
+no similarity to anything, so it matches only through
+:attr:`lidapy.ps.Scheme.type_match`: a small amount (0.01) when the conscious
+broadcast holds a node of its type. The cue of a
 saccade *is* its expected type: the eye goes to the target that best matches
 the broadcast nodes of that type.
 
@@ -75,7 +76,6 @@ import numpy as np
 
 from lidapy.actuators import MotorPlan
 from lidapy.internal_actions import InternalAction
-from lidapy.procedural_learning import Reflex
 from lidapy.ps import SchemeUnit
 
 from gemma_vqa_agent.embedders import Embedder, l2_normalize
@@ -192,8 +192,8 @@ def support_action(name: str, cue: Callable[[object, list], tuple[np.ndarray, fl
 
 
 def build_actions(embedder: Embedder, perception: ActivePerception, conscious_fixations: Callable[[], list],
-                  temperature: float, gain: float) -> tuple[list, Reflex]:
-    """Create the learnable actions and the innate ``report`` reflex.
+                  temperature: float, gain: float) -> list[SchemeUnit]:
+    """Create the innate schemes, one per action (``report`` included).
 
     Args:
         embedder: For composite (situation) embeddings.
@@ -204,8 +204,8 @@ def build_actions(embedder: Embedder, perception: ActivePerception, conscious_fi
         gain: Maximum activation added by one ``support``.
 
     Returns:
-        ``(innate_schemes, report_reflex)``: one :class:`SchemeUnit` per action,
-        whose context holds empty nodes of the types the action expects in the broadcast.
+        One :class:`SchemeUnit` per action, whose context holds empty nodes of the
+        types the action expects in the broadcast. ``report`` is the last one.
     """
     def fixation_cue(csm, nodes):
         g = latest_fixation(nodes)
@@ -241,7 +241,6 @@ def build_actions(embedder: Embedder, perception: ActivePerception, conscious_fi
         # SchemeUnit(context=[QuestionNode(), FixationNode()],
         #            action=support_action("support:situation", situation_cue, temperature, gain,
         #                                         align_with_question=False)),
+        SchemeUnit(context=[AnswerNode()], action=MotorPlan("report", report_policy)),
     ]
-    report = Reflex(lambda nodes: any(isinstance(n, AnswerNode) for n in nodes),
-                    MotorPlan("report", report_policy), name="report")
-    return actions, report
+    return actions

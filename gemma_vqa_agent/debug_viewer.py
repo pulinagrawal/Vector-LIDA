@@ -61,7 +61,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lidapy.internal_actions import is_internal  # noqa: E402
-from lidapy.procedural_learning import context_match  # noqa: E402
+from lidapy.ps import Behavior  # noqa: E402
 
 from gemma_vqa_agent.actions import latest_fixation  # noqa: E402
 from gemma_vqa_agent.agent import VQAConfig, VQALidaAgent  # noqa: E402
@@ -125,40 +125,32 @@ class CycleProbe:
             return winner
 
         gw.run, gw.competition = run, compete
-        pm = agent.procedural_memory
-        select = pm.select
+        ps = agent.procedural_system
+        ps_run = ps.run
+        innate = {id(scheme) for scheme in ps.pm.schemes}
 
-        def observed_select(nodes):
-            nodes = list(nodes)
-            reflex = any(rf.precondition(nodes) for rf in pm.reflexes)
-            stream_before = pm.active_stream
-            scored = sorted(((pm.score(s, nodes), s) for s in pm.streams + pm.candidates(nodes)),
+        def observed_run(coalition):
+            nodes = list(coalition.get_nodes())
+            active_before = ps.acs.active_behavior
+            scored = sorted(((scheme.get_context_match_score(coalition), scheme) for scheme in ps.pm.schemes),
                             key=lambda x: -x[0])
             self.rec["answers_before"] = answers(agent.csm.get_all_nodes())
-            action = select(nodes)
-            step = pm.trace[-1]
-            best = scored[0][0] if scored else None
-            if reflex:
-                path = "reflex"
-            elif step.stream is not None:
-                path = "stream (continued)" if step.stream is stream_before else "stream (started)"
-            elif pm.learning and best is not None and step.unit is not None and \
-                    pm.score(step.unit, nodes) < best - 1e-9:
-                path = "exploration (ε)"
-            else:
-                path = "learned scheme" if step.unit in pm.learned else "innate default"
+            behavior = ps_run(coalition)
+            action = behavior.find_action(coalition) if behavior is not None else None
+            continued = behavior is not None and behavior is active_before and behavior.position > 0
+            path = "stream (continued)" if continued else "behavior selected"
             self.rec["selection"] = {
-                "path": path, "action": action.name,
-                "stream": [u.action.name for u in step.stream.action_stream] if step.stream else None,
-                "stream_pos": pm._stream_pos if step.stream else None,
-                "top": [(round(sc, 3), "stream" if s in pm.streams else ("learned" if s in pm.learned else "innate"),
-                         " → ".join(u.action.name for u in s.action_stream) if s in pm.streams else s.action.name,
-                         round(context_match(s.context, nodes), 3), round(s.base_activation, 3))
+                "path": path, "action": getattr(action, "name", None),
+                "stream": [a.name for a in behavior.stream] if behavior is not None and len(behavior.stream) > 1 else None,
+                "stream_pos": behavior.position + 1 if behavior is not None else None,
+                "top": [(round(sc, 3), "innate" if id(s) in innate else "learned",
+                         " → ".join(a.name for a in Behavior._flatten(s.action_stream)), round(s.base_activation, 3))
                         for sc, s in scored[:4]]}
-            self.rec["effect"] = self._explain(action, nodes)
-            return action
+            if action is not None:
+                self.rec["effect"] = self._explain(action, nodes)
+            return behavior
 
-        pm.select = observed_select
+        ps.run = observed_run
 
     def _wrap_codelet(self, codelet, run):
         def wrapped(csm):
@@ -221,13 +213,14 @@ class DebugSession:
     Args:
         agent: The agent to observe (its procedural memory is kept as is).
         env: The environment to run it in.
-        learn: Whether procedural memory keeps learning (and exploring) while viewing.
+        learn: Whether procedural learning stays on while viewing.
     """
 
     def __init__(self, agent: VQALidaAgent, env: VQAEnvironment, learn: bool = False):
         self.agent, self.env = agent, env
         self.probe = CycleProbe(agent)
-        agent.procedural_memory.learning = learn
+        agent.procedural_system.pm.learn = learn
+        agent.procedural_system.is_learning = learn
         agent.episode = None
         self._commands = None
         self.past_bounds: list = []        # the fovea's bounds this episode, in order
@@ -244,9 +237,8 @@ class DebugSession:
             env = VQAEnvironment(synthetic_samples(train, seed=seed))
             agent.run(env, learn=True)
             if verbose:
-                pm = agent.procedural_memory
                 print(f"[train] {train} episodes, accuracy {env.accuracy():.3f}, "
-                      f"{len(pm.learned)} learned schemes, {len(pm.streams)} streams")
+                      f"{len(agent.procedural_system.pm.schemes)} schemes")
         agent.trace.clear()
         return cls(agent, VQAEnvironment(synthetic_samples(episodes, seed=seed + 10_000)), learn=learn)
 
@@ -263,7 +255,7 @@ class DebugSession:
         if stimuli.get("feedback"):
             self.last_outcome = stimuli["feedback"]
         if stimuli.get("done"):
-            self.agent.step(stimuli)  # deliver the final reward
+            self.agent.step(stimuli)
             return None
         if stimuli["episode"] != self.agent.episode:
             self.past_bounds = []
@@ -336,14 +328,13 @@ def describe(rec: dict) -> str:
     L.append("")
     sel = rec.get("selection")
     if sel:
-        L.append(f"PROCEDURAL MEMORY: {sel['path']} → {sel['action']}")
+        L.append(f"PROCEDURAL SYSTEM: {sel['path']} → {sel['action']}")
         if sel["stream"]:
             steps = [("[" + a + "]") if i == sel["stream_pos"] - 1 else a for i, a in enumerate(sel["stream"])]
             L.append("  stream: " + " → ".join(steps))
-        if sel["path"] not in ("reflex",):
-            L.append("  top schemes (score = match × base):")
-            for sc, kind, act, m, b in sel["top"]:
-                L.append(f"    {sc:.3f} = {m:.3f} × {b:.3f}  {kind:<7} {act[:70]}")
+        L.append("  top schemes (context match, base activation):")
+        for sc, kind, act, b in sel["top"]:
+            L.append(f"    {sc:.3f}  base {b:.3f}  {kind:<7} {act[:70]}")
     eff = rec.get("effect") or {}
     if eff.get("kind") == "support":
         L.append("")
@@ -542,7 +533,7 @@ def main(argv=None):
     ap.add_argument("--embedder", choices=["toy", "gemma", "ollama"], default="toy",
                     help="gemma loads EmbeddingGemma 2 (~1.2 GB; keep --train small)")
     ap.add_argument("--toy-acuity", type=float, default=0.02, help="toy: min view fraction a blob must cover")
-    ap.add_argument("--learn", action="store_true", help="keep learning (with ε-exploration) while viewing")
+    ap.add_argument("--learn", action="store_true", help="keep procedural learning on while viewing")
     ap.add_argument("--csm-decay", type=float, default=VQAConfig.csm_decay)
     ap.add_argument("--refractory", type=int, default=VQAConfig.refractory_cycles)
     ap.add_argument("--deliberation", type=float, default=VQAConfig.deliberation_level)
