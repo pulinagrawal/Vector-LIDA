@@ -49,20 +49,24 @@ Usage, from the repository root::
 """
 from __future__ import annotations
 
-import argparse
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import itertools
+import argparse
+from dataclasses import dataclass
+
 from lidapy.acs import AttentionCodelet
 from lidapy.global_workspace import GlobalWorkspace
+from lidapy.sbcs import StructureBuildingCodelet
 from lidapy.csm import CurrentSituationalModel
 from lidapy.internal_actions import is_internal
 from lidapy.ps import ActionSelection, ProceduralMemory, ProceduralSystem
 from lidapy.sms import SensoryMotorSystem
 from lidapy.ss import SensoryMemory, SensorySystem
+from lidapy.utils import link_nodes
 from lidapy.utils import get_logger
 
 from gemma_vqa_agent.actions import build_actions, latest_fixation, strongest_answer
@@ -198,8 +202,13 @@ class VQALidaAgent:
                      {"name": "question", "modality": "text"}],
             feature_detectors={"question": p.detect_question, "periphery": p.detect_periphery,
                                "fovea": p.detect_fovea}))
-        self.csm = OrderedCSM() if cfg.deterministic else CurrentSituationalModel()
-        self.csm.decay_rate = cfg.csm_decay
+
+        def build_fn(nodes):
+            for node1, node2 in itertools.combinations(nodes, 2):
+                if node1 is not node2 and node1.similarity(node2) > 0.7:
+                    link_nodes(node1, node2)
+        self.sbcs = [StructureBuildingCodelet(focus_function=lambda csm: csm.get_all_nodes(), build_function=build_fn)]
+        self.csm = OrderedCSM(sbcs=self.sbcs) if cfg.deterministic else CurrentSituationalModel(sbcs=self.sbcs)
 
         self.conscious = ConsciousContents()
         temperature = cfg.temperature if cfg.temperature is not None else embedder.default_temperature

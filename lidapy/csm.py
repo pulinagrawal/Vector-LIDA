@@ -47,7 +47,15 @@ class CurrentSituationalModel(Decayable):
         for node in nodes:
             self.add_node(node)
         self.run_structure_building_codelets()
+        self.run_activation_pass()
         self.logger.info(f"CSM now contains {len(self.nodes)} nodes")
+
+    def run_activation_pass(self):
+        self.logger.debug("Running activation pass")
+        for node in self.nodes:
+            if not hasattr(node, 'activation'):
+                self.logger.warning(f"Node {node} does not have an activation attribute")
+            node.activate_linked_nodes()
 
     def receive_broadcast(self, coalition):
         self.logger.debug(f"Received broadcast coalition: {coalition}")

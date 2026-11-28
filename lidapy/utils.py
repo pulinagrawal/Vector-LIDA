@@ -127,6 +127,19 @@ class Decayable:
         if removed_count > 0:
             self.logger.info(f"Removed {removed_count} items below threshold {self.threshold}")
 
+class Link:
+    def __init__(self, nodes, strength=1.0):
+        if not isinstance(nodes, list):
+            raise ValueError("nodes must be a list of Node instances")
+        self.nodes = nodes
+        self.strength = strength
+
+    def __repr__(self) -> str:
+        return f"Link(nodes={[str(node) for node in self.nodes]}, strength={self.strength})"
+
+    def __in__(self, node):
+        return node in self.nodes
+
 class Node:
     def __init__(self, content, activation, tags=None, links=None):
         self.content = content
@@ -147,6 +160,7 @@ class Node:
     def copy(self):
         return copy.deepcopy(self)
 
+    @staticmethod
     def combine_nodes(nodes, type='node'):
         """
         Combine multiple nodes into a single node.
@@ -168,12 +182,28 @@ class Node:
         combined_tags = list(set(tag for node in nodes for tag in node.tags))
         
         combined_node = Node(combined_content, combined_activation, tags=combined_tags)
-        combined_node.links = [link for node in nodes for link in node.links]
+        combined_node.links = list(set(link for node in nodes for link in node.links))
         return combined_node
 
+    def activate_linked_nodes(self):
+        """
+        Activate linked nodes based on the current node's activation and link strength.
+        
+        Args:
+            decay_rate (float): The rate at which activation decays for linked nodes.
+        """
+        for link in self.links:
+            for node in link.nodes:
+                if node is not self:
+                    old_activation = node.activation
+                    # Link strength is a similarity and can be negative; activation cannot.
+                    node.activation = max(0.0, node.activation + self.activation * link.strength)
+                    logger.debug(f"Activated linked node {node} from {old_activation:.3f} to {node.activation:.3f}")
+
 def link_nodes(node1, node2):
-    node1.links.append(node2)
-    node2.links.append(node1)
+    link = Link([node1, node2], strength=node1.similarity(node2))
+    node1.links.append(link)
+    node2.links.append(link)
     logger.debug(f"Linked nodes: {node1} <-> {node2}")
 
 class VectorNode(Node):
