@@ -454,9 +454,9 @@ class Viewer:
         if winner:
             self.ax_txt.set_title(f"Conscious: {winner[0]}  ·  action: {rec.get('selection', {}).get('action', '—')}",
                                   fontsize=11, color=COLORS.get(winner[0], "black"), loc="left")
-        text = "\n".join(textwrap.fill(line, 120, subsequent_indent="      ") if len(line) > 120 else line
+        text = "\n".join(textwrap.fill(line, 95, subsequent_indent="      ") if len(line) > 95 else line
                          for line in describe(rec).split("\n"))
-        self.ax_txt.text(0.0, 1.0, text, family="monospace", fontsize=7.6, va="top", ha="left",
+        self.ax_txt.text(0.0, 1.0, text, family="monospace", fontsize=9.5, va="top", ha="left",
                          transform=self.ax_txt.transAxes)
         for s in self.ax_txt.spines.values():
             s.set_visible(False)
