@@ -127,8 +127,10 @@ class ProceduralMemory:
     def __init__(self, actions: List[MotorPlan|InternalAction]=None, schemes :List[Scheme]=None, learn=True): # type: ignore
         self.learn = learn
         self.schemes = []
-        self.decayables = [Decayable(self.schemes, decay_rate=0.9, decay_attribute='activation'),
-                           Decayable(self.schemes, decay_rate=0.991, decay_attribute='base_activation', threshold=0.1)
+        # decay_rate is the saturation rate (alpha) of Decayable's decay; these values give the
+        # per-cycle factors 0.9 (activation) and 0.991 (base activation) at activation 1.
+        self.decayables = [Decayable(self.schemes, decay_rate=0.073, decay_attribute='activation'),
+                           Decayable(self.schemes, decay_rate=0.006, decay_attribute='base_activation', threshold=0.1)
                           ]
         self.logger = get_logger(self.__class__.__name__)
         
@@ -204,7 +206,8 @@ class Behavior:
     '''
     def __init__(self, scheme: Scheme, winning_coalition: Node):
         self.scheme = Scheme(context=winning_coalition.get_nodes(), action_stream=scheme.action_stream) # type: ignore
-        self.activation = scheme.get_match_score(winning_coalition)  # Initial activation based on match score
+        # Initial activation based on match score; similarity can be negative, activation cannot.
+        self.activation = max(0.0, scheme.get_match_score(winning_coalition))
         self.stream = list(self._flatten(scheme.action_stream))
         self.position = 0
 

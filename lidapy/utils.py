@@ -2,6 +2,7 @@ import randomname
 import logging
 import numpy as np
 import copy
+import math
 
 # Configure logging
 logging.basicConfig(
@@ -82,10 +83,11 @@ logger = get_logger(__name__)
 random_name = lambda: randomname.get_name()
 
 class Decayable:
-    def __init__(self, items, threshold=0.01, decay_rate=0.99, decay_attribute='activation'):
+    def __init__(self, items, threshold=0.01, decay_rate=0.1, excess_decay_rate=1.5, decay_attribute='activation'):
         self._decayable_items = items
         self.threshold = threshold
         self.decay_rate = decay_rate
+        self.beta = excess_decay_rate
         self.logger = get_logger(self.__class__.__name__)
         self.decay = self.decay_activation if decay_attribute == 'activation' else self.decay_base_activation
 
@@ -96,7 +98,8 @@ class Decayable:
         for item in items_copy:
             if hasattr(item, 'base_activation'):
                 old_activation = item.base_activation
-                item.base_activation *= self.decay_rate
+                # To manage decay of activations over 1 the following formula is used.
+                item.base_activation *= math.e**(-(self.beta*(1-math.e**(-self.decay_rate*item.base_activation))))
                 if item.base_activation < self.threshold:
                     self._decayable_items.remove(item)
                     self.logger.debug(f"Removed item {item} with activation {item.base_activation:.3f}")
@@ -115,7 +118,8 @@ class Decayable:
         for item in items_copy:
             if hasattr(item, 'activation'):
                 old_activation = item.activation
-                item.activation *= self.decay_rate
+                # To manage decay of activations over 1 the following formula is used.
+                item.activation *= math.e**(-(self.beta*(1-math.e**(-self.decay_rate*item.activation))))
                 if item.activation < self.threshold and (not hasattr(item, 'base_activation') or item.base_activation < self.threshold):
                     self._decayable_items.remove(item)
                     self.logger.debug(f"Removed item {item} with activation {item.activation:.3f}")

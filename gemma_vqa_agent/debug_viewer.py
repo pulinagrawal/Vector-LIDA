@@ -534,7 +534,6 @@ def main(argv=None):
                     help="ollama uses EmbeddingGemma 2 on a local Ollama server (keep --train small)")
     ap.add_argument("--toy-acuity", type=float, default=0.02, help="toy: min view fraction a blob must cover")
     ap.add_argument("--learn", action="store_true", help="keep procedural learning on while viewing")
-    ap.add_argument("--csm-decay", type=float, default=VQAConfig.csm_decay)
     ap.add_argument("--refractory", type=int, default=VQAConfig.refractory_cycles)
     ap.add_argument("--deliberation", type=float, default=VQAConfig.deliberation_level)
     ap.add_argument("--gain", type=float, default=VQAConfig.support_gain)
@@ -552,7 +551,7 @@ def main(argv=None):
         import matplotlib
         matplotlib.use("Agg")
 
-    cfg = VQAConfig(seed=args.seed, csm_decay=args.csm_decay, refractory_cycles=args.refractory,
+    cfg = VQAConfig(seed=args.seed, refractory_cycles=args.refractory,
                     deliberation_level=args.deliberation, support_gain=args.gain,
                     max_cycles_per_episode=args.max_cycles, deterministic=args.deterministic)
     session = DebugSession.trained(train=args.train, episodes=args.episodes, seed=args.seed,

@@ -132,7 +132,7 @@ class ActivePerception:
             return []
         thumbs = [crop_box(image, relative_box(b, frame), self.thumb_px) for b in boxes]
         embs = self.embedder.embed_images(thumbs)
-        return [RegionNode(f"{source}@{_fmt(b)}", float(e @ self.question_emb), features=e, box=b, source=source)
+        return [RegionNode(f"{source}@{_fmt(b)}", max(0.0, float(e @ self.question_emb)), features=e, box=b, source=source)
                 for b, e in zip(boxes, embs)]
 
     # -- ventral feature detectors -------------------------------------------------

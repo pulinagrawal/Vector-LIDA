@@ -26,7 +26,7 @@ Cognitive cycle (one per environment step):
    refractory** for ``refractory_cycles`` cycles (LIDA's attentional blink), so
    concerns take turns in consciousness. Percepts enter the CSM at onset
    (question/periphery at episode start, a fixation node each time the eye moves) and
-   then decay at ``csm_decay`` per cycle. An answer becomes conscious when its
+   then decay each cycle (the default :class:`lidapy.utils.Decayable` decay). An answer becomes conscious when its
    support beats the perceptual coalitions. That is the agent's
    "confidence", and it is reached more easily as the percepts fade.
 3. **Procedural system** (:class:`lidapy.ps.ProceduralSystem`): procedural
@@ -88,7 +88,6 @@ class VQAConfig:
         refractory_cycles: Cycles an attention codelet stays refractory after its
             coalition wins. Keep it below the number of perceptual codelets (4), so
             some perceptual coalition always competes.
-        csm_decay: Per-cycle activation decay of CSM content (1 = no decay).
         support_gain: Maximum activation one ``support`` action adds.
         temperature: Softmax temperature inside ``support``. ``None`` uses the
             embedder's default.
@@ -107,7 +106,6 @@ class VQAConfig:
     """
     deliberation_level: float = 0.6
     refractory_cycles: int = 2
-    csm_decay: float = 0.85
     support_gain: float = 0.35
     temperature: float | None = None
     grid: int = 3
@@ -223,7 +221,6 @@ class VQALidaAgent:
         codelets.append(AttentionCodelet(self._answer_focus, cfg.refractory_cycles, 1.0, "answer"))
         self.gw = GlobalWorkspace(attention_codelets=codelets,
                                   broadcast_receivers=[self.conscious, self.sensory_motor_system])
-        self.gw.decay_rate = 0.5  # stale coalitions fade fast
 
         self.procedural_system = ProceduralSystem(ProceduralMemory(schemes=actions), ActionSelection())
 

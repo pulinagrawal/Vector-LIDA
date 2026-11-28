@@ -73,7 +73,7 @@ are refractory after a win:
   `refractory_cycles` (2) cycles. This is LIDA's attentional blink: concerns take turns in
   consciousness instead of one coalition winning every cycle.
 - Percepts enter the CSM at onset (question and periphery at episode start, a fixation at each new
-  fixation) and then decay by `csm_decay` per cycle. The perceptual coalitions therefore weaken
+  fixation) and then decay each cycle (the default `Decayable` decay). The perceptual coalitions therefore weaken
   during an episode unless the agent looks somewhere new.
 - **Confidence emerges from competition:** an answer is reported when its coalition beats the
   perceptual ones. Early in an episode that takes strong support. As percepts fade, a weaker answer
@@ -222,7 +222,7 @@ as the agent receives them, and the cycle's internals: CSM activations, each cod
 refractory state, the broadcast, how procedural memory chose the action, the `support` arithmetic or
 saccade ranking, and the command sent. Keys: →/space next cycle, `e` end of episode, `r` toggle
 targets, `s` save frame, `d` debugger, `q` quit. Options: `--learn` keeps learning while viewing,
-and `--csm-decay`, `--refractory`, `--deliberation`, `--gain` and `--max-cycles` override the config.
+and `--refractory`, `--deliberation`, `--gain` and `--max-cycles` override the config.
 `DebugSession` can also be driven from Python or pdb (`rec = session.step()`).
 
 ## Current results (toy embedder, acuity 0.02)
