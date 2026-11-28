@@ -1,22 +1,18 @@
 import math
 from collections import deque
-from lidapy.utils import Decayable, get_logger
+from lidapy.utils import Decayable, get_logger, unlink_node
 
 logger = get_logger(__name__)
 
 class CurrentSituationalModel(Decayable):
-    def __init__(self, ccq_maxlen=50, sbcs=None, memories=None, spread_rate=0.3, normalize_spread=True):
+    def __init__(self, ccq_maxlen=50, sbcs=None, memories=None, spread_rate=0.3):
         """
         Args:
             spread_rate: Rate of spreading activation; net input ``x`` moves a node's
                 activation a fraction ``1 - exp(-spread_rate * |x|)`` of the way to 1
                 (excitation) or 0 (inhibition), so activations stay in [0, 1].
-            normalize_spread: Divide each node's net input by the total ``|strength|`` of the
-                links it came through, making it a weighted mean of neighbour activations
-                rather than a sum, so densely linked clusters don't saturate.
         """
         self.spread_rate = spread_rate
-        self.normalize_spread = normalize_spread
 
         self.nodes = set()
         Decayable.__init__(self, self.nodes)
@@ -55,7 +51,10 @@ class CurrentSituationalModel(Decayable):
 
     def run(self, nodes):
         self.logger.debug(f"Running CSM with {len(nodes)} nodes")
+        nodes_before_decay = set(self.nodes)
         self.decay()
+        for node in nodes_before_decay - self.nodes:
+            unlink_node(node)
         for node in nodes:
             self.add_node(node)
         self.run_structure_building_codelets()
@@ -65,32 +64,28 @@ class CurrentSituationalModel(Decayable):
     def run_activation_pass(self):
         """Spread activation along links, synchronously and bounded to [0, 1].
 
-        Net input to each node is summed from a snapshot of current activations before any
-        node is updated, so a node raised early in the pass does not spread its raised value
-        later in the same pass. Each update is then a shunting step: excitation closes a
-        fraction of the gap to 1 and inhibition a fraction of the gap to 0.
+        Net input to each node is summed from the current activations of the nodes it is
+        linked to in the CSM, for every node before any node is updated, so a node raised
+        early in the pass does not spread its raised value later in the same pass. Each
+        update is then a shunting step: excitation closes a fraction of the gap to 1 and
+        inhibition a fraction of the gap to 0.
         """
         self.logger.debug("Running activation pass")
-        inputs = {}  # id(node) -> [node, net input, sum of |strength|]
-        for src in self.nodes:
-            if not hasattr(src, 'activation'):
-                self.logger.warning(f"Node {src} does not have an activation attribute")
-                continue
-            for dst, strength in src.linked_nodes():
-                entry = inputs.setdefault(id(dst), [dst, 0.0, 0.0])
-                entry[1] += src.activation * strength
-                entry[2] += abs(strength)
+        net_inputs = {}
+        for node in self.nodes:
+            net_input = sum(neighbor.activation*strength for neighbor, strength in node.linked_nodes())
+            total_strength = sum(abs(strength) for _, strength in node.linked_nodes())
+            if total_strength > 0 and net_input != 0:
+                net_input /= total_strength
+                net_inputs[node] = net_input
 
-        for node, net, total_strength in inputs.values():
-            if self.normalize_spread and total_strength > 0:
-                net /= total_strength
-            a = min(max(node.activation, 0.0), 1.0)
-            if net >= 0:
-                new = 1.0 - (1.0 - a) * math.exp(-self.spread_rate * net)
-            else:
-                new = a * math.exp(self.spread_rate * net)
-            self.logger.debug(f"Spread to {node}: {node.activation:.3f} -> {new:.3f} (net {net:.3f})")
-            node.activation = new
+        for node, net_input in net_inputs.items():
+            old_activation = min(max(node.activation, 0.0), 1.0)
+            # Excitation moves activation towards 1, inhibition towards 0, closing a fraction of the gap.
+            clamp_target = float(net_input > 0)
+            step = 1.0 - math.exp(-self.spread_rate * abs(net_input))
+            node.activation = old_activation + (clamp_target - old_activation) * step
+            self.logger.debug(f"Spread to {node}: {old_activation:.3f} -> {node.activation:.3f} (net {net_input:.3f})")
 
     def receive_broadcast(self, coalition):
         self.logger.debug(f"Received broadcast coalition: {coalition}")

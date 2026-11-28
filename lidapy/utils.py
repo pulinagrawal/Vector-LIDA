@@ -234,6 +234,15 @@ def link_nodes(node1, node2):
     logger.debug(f"Linked nodes: {node1} <-> {node2}")
     return link
 
+def unlink_node(node):
+    """Remove every link of ``node``, from the node and from the nodes at the other end."""
+    for link in node.links:
+        for other in link.nodes:
+            if other is not node and link in other.links:
+                other.links.remove(link)
+    node.links = []
+    logger.debug(f"Unlinked node: {node}")
+
 class VectorNode(Node):
     def __init__(self, content, activation, features=None, tags=None, links=None):
         super().__init__(content, activation, tags, links)

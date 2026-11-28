@@ -104,8 +104,6 @@ class VQAConfig:
             between runs.
         spread_rate: Rate of the CSM's bounded spreading activation (see
             :meth:`~lidapy.csm.CurrentSituationalModel.run_activation_pass`).
-        normalize_spread: Spread a weighted mean of neighbour activations instead of
-            their sum, so clusters of near-duplicate nodes don't saturate at 1.
         seed: Seed for the synthetic scenes.
     """
     deliberation_level: float = 0.6
@@ -118,7 +116,6 @@ class VQAConfig:
     max_cycles_per_episode: int = 12
     deterministic: bool = False
     spread_rate: float = 0.3
-    normalize_spread: bool = False
     seed: int = 0
 
 
@@ -213,7 +210,7 @@ class VQALidaAgent:
                     link_nodes(node1, node2)
         self.sbcs = [StructureBuildingCodelet(focus_function=lambda csm: csm.get_all_nodes(), build_function=build_fn)]
         csm_cls = OrderedCSM if cfg.deterministic else CurrentSituationalModel
-        self.csm = csm_cls(sbcs=self.sbcs, spread_rate=cfg.spread_rate, normalize_spread=cfg.normalize_spread)
+        self.csm = csm_cls(sbcs=self.sbcs, spread_rate=cfg.spread_rate)
 
         self.conscious = ConsciousContents()
         temperature = cfg.temperature if cfg.temperature is not None else embedder.default_temperature
