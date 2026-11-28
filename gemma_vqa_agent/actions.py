@@ -74,6 +74,7 @@ from collections.abc import Callable
 
 import numpy as np
 
+from lidapy.utils import Node
 from lidapy.actuators import MotorPlan
 from lidapy.internal_actions import InternalAction
 from lidapy.ps import SchemeUnit
@@ -126,7 +127,7 @@ def saccade_plan(name: str, cue_type: type, source: str) -> MotorPlan:
         has no target (e.g. zoomed in as far as allowed).
     """
     def policy(dorsal_update, broadcast):
-        cues = [c.features for c in _of(broadcast, cue_type)]
+        cues = [c for c in _of(broadcast, cue_type)]
         targets = [r for r in _of(dorsal_update, RegionNode) if r.source == source]
         best = select_target(targets, cues)
         return {"eye": None if best is None else best.box}
@@ -134,11 +135,11 @@ def saccade_plan(name: str, cue_type: type, source: str) -> MotorPlan:
     return MotorPlan(name, policy)
 
 
-def select_target(targets: list, cues: list):
+def select_target(targets: list[Node], cues: list[Node]):
     """The target whose features best match any cue (``None`` if either list is empty)."""
     if not cues or not targets:
         return None
-    return max(targets, key=lambda r: max(float(c @ r.features) for c in cues))
+    return max(targets, key=lambda t: max(t.similarity(c) for c in cues))
 
 
 # -- support (internal: builds the answer structure in the CSM) ----------------------
@@ -230,11 +231,11 @@ def build_actions(embedder: Embedder, perception: ActivePerception, conscious_fi
     # Each innate scheme: SchemeUnit(context=[empty nodes of the types it expects in the broadcast], action=...).
     # A saccade's cue type is also what it expects.
     actions = [
-        SchemeUnit(context=[QuestionNode()], action=saccade_plan("zoom:question", QuestionNode, "fovea")),
+        SchemeUnit(context=[QuestionNode(), FixationNode()], action=saccade_plan("zoom:question", QuestionNode, "fovea")),
         SchemeUnit(context=[HypothesisNode()], action=saccade_plan("zoom:hypotheses", HypothesisNode, "fovea")),
-        SchemeUnit(context=[QuestionNode()], action=saccade_plan("look:question", QuestionNode, "periphery")),
+        SchemeUnit(context=[QuestionNode(), PeripheryNode()], action=saccade_plan("look:question", QuestionNode, "periphery")),
         SchemeUnit(context=[HypothesisNode()], action=saccade_plan("look:hypotheses", HypothesisNode, "periphery")),
-        SchemeUnit(context=[QuestionNode(), FixationNode()],
+        SchemeUnit(context=[QuestionNode(), FixationNode(), HypothesisNode()],
                    action=support_action("support:fixation", fixation_cue, temperature, gain)),
         # SchemeUnit(context=[PeripheryNode()],
         #            action=support_action("support:periphery", periphery_cue, temperature, gain)),
