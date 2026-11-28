@@ -155,13 +155,13 @@ class CycleProbe:
     def _wrap_codelet(self, codelet, run):
         def wrapped(csm):
             before = codelet.refractory
-            coalition = run(csm)
+            coalitions = run(csm)
             entry = {"name": codelet.name, "refractory": before, "codelet_a": codelet.activation}
-            if coalition is not None:
-                entry.update(a=float(coalition.activation),
-                             members=[(label(n), float(n.activation)) for n in coalition.get_nodes()])
-            self.rec.setdefault("codelets", []).append(entry)
-            return coalition
+            entries = [dict(entry, a=float(c.activation),
+                            members=[(label(n), float(n.activation)) for n in c.get_nodes()])
+                       for c in coalitions] or [entry]
+            self.rec.setdefault("codelets", []).extend(entries)
+            return coalitions
         return wrapped
 
     def _explain(self, action, broadcast) -> dict:
