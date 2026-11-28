@@ -41,7 +41,7 @@ class GemmaNode(Node):
         activation: Current activation (decays in the CSM).
         features: Embedding vector, or ``None`` for purely symbolic nodes.
         tags: Optional list of tags (LIDA ``Node`` convention).
-        links: Optional list of linked nodes (LIDA ``Node`` convention).
+        links: Optional list of ``Link`` s to other nodes (LIDA ``Node`` convention).
         base_activation: If given, sets ``base_activation``. The CSM's
             :class:`lidapy.utils.Decayable` keeps a node whose activation
             decays below threshold as long as its base activation stays above
@@ -159,7 +159,7 @@ class AnswerNode(GemmaNode):
     """A CSM structure that says "the answer is ``meta['answer']``".
 
     It is created and strengthened only by the ``support`` internal actions.
-    ``features`` are the supported hypothesis's embedding, ``links`` hold the
+    ``features`` are the supported hypothesis's embedding, ``links`` join it to the
     hypothesis node and every cue node that has supported it, and
     ``activation`` is the accumulated support. Ordinary CSM decay weakens it
     when support stops.

@@ -74,7 +74,7 @@ from collections.abc import Callable
 
 import numpy as np
 
-from lidapy.utils import Node
+from lidapy.utils import Node, link_nodes
 from lidapy.actuators import MotorPlan
 from lidapy.internal_actions import InternalAction
 from lidapy.ps import SchemeUnit
@@ -178,16 +178,17 @@ def support_action(name: str, cue: Callable[[object, list], tuple[np.ndarray, fl
         node = next((a for a in _of(csm.get_all_nodes(), AnswerNode) if a.answer == best.answer), None)
         cue_node = latest_fixation(broadcast_nodes)
         if node is None:
-            node = AnswerNode(f"answer:{best.answer}", 0.0, features=best.features,
-                              links=[best], answer=best.answer)
+            node = AnswerNode(f"answer:{best.answer}", 0.0, features=best.features, answer=best.answer)
+            link_nodes(node, best)
             created = [node]
         else:
             created = []
         node.activation = min(1.0, node.activation + inc)
         if cue_node is not None:
-            node.links.append(cue_node)
+            link_nodes(node, cue_node)
         if align_with_question:
-            node.links.extend(q for q in questions if q not in node.links)
+            for question in questions:
+                link_nodes(node, question)
         return created
     return InternalAction(name, operation)
 
