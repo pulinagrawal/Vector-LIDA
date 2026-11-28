@@ -132,17 +132,33 @@ class Decayable:
             self.logger.info(f"Removed {removed_count} items below threshold {self.threshold}")
 
 class Link:
+    """An undirected link between nodes.
+
+    Two links are equal when they join the same node objects, regardless of order or
+    strength, so a pair of nodes is joined by at most one link.
+    """
     def __init__(self, nodes, strength=1.0):
         if not isinstance(nodes, list):
             raise ValueError("nodes must be a list of Node instances")
         self.nodes = nodes
         self.strength = strength
 
+    @property
+    def key(self):
+        # Identity, not value: distinct nodes with equal content are still distinct endpoints.
+        return frozenset(id(node) for node in self.nodes)
+
+    def __eq__(self, other):
+        return isinstance(other, Link) and self.key == other.key
+
+    def __hash__(self):
+        return hash(self.key)
+
     def __repr__(self) -> str:
         return f"Link(nodes={[str(node) for node in self.nodes]}, strength={self.strength})"
 
-    def __in__(self, node):
-        return node in self.nodes
+    def __contains__(self, node):
+        return any(n is node for n in self.nodes)
 
 class Node:
     def __init__(self, content, activation, tags=None, links=None):
@@ -186,7 +202,8 @@ class Node:
         combined_tags = list(set(tag for node in nodes for tag in node.tags))
         
         combined_node = Node(combined_content, combined_activation, tags=combined_tags)
-        combined_node.links = list(set(link for node in nodes for link in node.links))
+        # dict.fromkeys dedupes (Links compare by endpoints) while keeping a deterministic order.
+        combined_node.links = list(dict.fromkeys(link for node in nodes for link in node.links))
         return combined_node
 
     def activate_linked_nodes(self):
@@ -205,10 +222,20 @@ class Node:
                     logger.debug(f"Activated linked node {node} from {old_activation:.3f} to {node.activation:.3f}")
 
 def link_nodes(node1, node2):
+    """Link two nodes, at most once: if they are already linked, return the existing link.
+
+    Structure-building codelets re-run over the whole CSM every cycle, so without this
+    check a pair would gain a new link per cycle and spreading activation through the
+    duplicates would grow without bound.
+    """
     link = Link([node1, node2], strength=node1.similarity(node2))
+    if link in node1.links:
+        return node1.links[node1.links.index(link)]
     node1.links.append(link)
-    node2.links.append(link)
+    if link not in node2.links:
+        node2.links.append(link)
     logger.debug(f"Linked nodes: {node1} <-> {node2}")
+    return link
 
 class VectorNode(Node):
     def __init__(self, content, activation, features=None, tags=None, links=None):
