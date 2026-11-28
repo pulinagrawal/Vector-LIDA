@@ -16,7 +16,7 @@ from lidapy.utils import Node  # noqa: E402
 
 def focus_on(content):
     """A focus function selecting the CSM node with the given content."""
-    return lambda csm: ([n for n in csm.get_all_nodes() if n.content == content], None)
+    return lambda csm: [[n for n in csm.get_all_nodes() if n.content == content]]
 
 
 @pytest.fixture(params=[
@@ -77,7 +77,7 @@ def test_default_period_broadcasts_and_withdraws_stale_coalitions():
             broadcasts.append(coalition)
 
     gw = GlobalWorkspace([codelet], [Receiver()])
-    gw.receive_coalition(codelet.run(csm))
+    gw.receive_coalition(*codelet.run(csm))
     winner = gw.run(csm)
     assert broadcasts == [winner]
     assert codelet.refractory == 2
@@ -105,8 +105,37 @@ def test_stale_coalition_cannot_win_on_final_refractory_tick():
     csm.add_node(Node("strong", 1.0))
     codelet = AttentionCodelet(focus_on("strong"), refractory_cycles=1)
     gw = GlobalWorkspace([codelet])
-    gw.receive_coalition(codelet.run(csm))
+    gw.receive_coalition(*codelet.run(csm))
 
     assert gw.run(csm) is not None
     assert gw.run(csm) is None
     assert gw.run(csm) is not None
+
+
+def test_focus_function_can_target_multiple_coalitions():
+    """Each non-empty node list from the focus function becomes its own coalition."""
+    csm = CurrentSituationalModel()
+    csm.add_node(Node("strong", 1.0))
+    csm.add_node(Node("weak", 0.5))
+    by_content = lambda csm: [[n] for n in csm.get_all_nodes()] + [[]]  # noqa: E731
+    codelet = AttentionCodelet(by_content, refractory_cycles=1)
+    coalitions = codelet.run(csm)
+    assert sorted(c.nodes[0].content for c in coalitions) == ["strong", "weak"]
+
+    gw = GlobalWorkspace([codelet])
+    winner = gw.run(csm)
+    assert winner.nodes[0].content == "strong"
+    assert [c.nodes[0].content for c in gw.coalitions] == ["weak"]
+    assert gw.run(csm) is None  # the sibling is withdrawn while its codelet is refractory
+    assert gw.coalitions == []
+
+
+@pytest.mark.parametrize("focus", [
+    lambda csm: csm.get_all_nodes(),          # a plain node list
+    lambda csm: (csm.get_all_nodes(), None),  # the old (nodes, activation) return
+])
+def test_focus_function_must_return_a_list_of_node_lists(focus):
+    csm = CurrentSituationalModel()
+    csm.add_node(Node("strong", 1.0))
+    with pytest.raises(TypeError, match="list of node lists"):
+        AttentionCodelet(focus).run(csm)

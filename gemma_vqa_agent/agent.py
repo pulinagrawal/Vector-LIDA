@@ -237,8 +237,8 @@ class VQALidaAgent:
     @staticmethod
     def _scene_focus(csm):
         """Scene concern: the task question and the periphery."""
-        return [n for n in csm.get_all_nodes()
-                if isinstance(n, (QuestionNode, PeripheryNode))], None
+        return [[n for n in csm.get_all_nodes()
+                 if isinstance(n, (QuestionNode, PeripheryNode))]]
 
     @staticmethod
     def _hypothesis_focus(csm):
@@ -246,8 +246,9 @@ class VQALidaAgent:
         nodes = csm.get_all_nodes()
         fixation = latest_fixation(nodes)
         if fixation is None:
-            return [], None
-        return [n for n in nodes if isinstance(n, HypothesisNode)] + [fixation], None
+            return []
+        # TODO: split into multipile coalitions
+        return [[n, fixation] for n in nodes if isinstance(n, HypothesisNode)]
 
     @staticmethod
     def _fixation_focus(csm):
@@ -258,8 +259,8 @@ class VQALidaAgent:
         # conscious contents queue is a part of CSM.
         fixation = latest_fixation(nodes)
         if fixation is None:
-            return [], None
-        return [n for n in nodes if isinstance(n, QuestionNode)] + [fixation], None
+            return []
+        return [[n for n in nodes if isinstance(n, QuestionNode)] + [fixation]]
 
     def _integration_focus(self, csm):
         """Integration concern: question and the fixations already conscious this episode (still in the CSM)."""
@@ -267,14 +268,14 @@ class VQALidaAgent:
         present = set(map(id, nodes))
         fixations = [g for g in self.conscious.fixations() if id(g) in present]
         if not fixations:
-            return [], None
-        return [n for n in nodes if isinstance(n, QuestionNode)] + fixations, None
+            return []
+        return [[n for n in nodes if isinstance(n, QuestionNode)] + [fixation] for fixation in fixations]
 
     @staticmethod
     def _answer_focus(csm):
         """The strongest answer structure, if any."""
         best = strongest_answer(csm.get_all_nodes())
-        return ([best] if best else []), None
+        return [[best]] if best else []
 
     # -- cognitive cycle ---------------------------------------------------------------
     def _start_episode(self, episode):

@@ -11,7 +11,7 @@ def get_most_active_node(csm):
   sorted_nodes = sorted(nodes, key=lambda node: node.activation, reverse=True)[:1]
   if sorted_nodes:
     logger.debug(f"Found most active node with activation {sorted_nodes[0].activation}")
-  return sorted_nodes, None
+  return [[node] for node in sorted_nodes]
 
 def get_most_recent_nodes(csm):
   ''' Get highly active nodes from the CSM based on a threshold. '''
@@ -19,12 +19,16 @@ def get_most_recent_nodes(csm):
   recent_nodes = list(filter(lambda node: node.activation>.99999, nodes))
   if recent_nodes:
     logger.debug(f"Found most recent nodes {recent_nodes}")
-  return recent_nodes, None
+  return [[node] for node in recent_nodes]
 
 DEFAULT_ATTENTION_CODELET = get_most_recent_nodes
 
 class AttentionCodelet(Codelet):
-    """Form coalitions, sitting out for refractory_cycles after a win."""
+    """Form coalitions, sitting out for refractory_cycles after a win.
+
+    ``focus_function(csm)`` returns a list of node lists; each non-empty list
+    becomes one coalition.
+    """
 
     def __init__(self, focus_function=DEFAULT_ATTENTION_CODELET, refractory_cycles: int = 2,
                  activation: float = 1.0, name: str | None = None):
@@ -43,12 +47,12 @@ class AttentionCodelet(Codelet):
     def __repr__(self) -> str:
       return f"AttentionCodelet(focus_function={self.focus_function.__name__})"
 
-    def run(self, csm) -> Coalition | None:
+    def run(self, csm) -> list[Coalition]:
       self.logger.debug(f"Running attention codelet with focus_function={self.focus_function.__name__}")
       if self.refractory > 0:
         self.refractory -= 1
-        return None
-      return self.form_coalition(csm)
+        return []
+      return self.form_coalitions(csm)
 
     def won(self):
       """Start the refractory period after a broadcast."""
@@ -58,15 +62,21 @@ class AttentionCodelet(Codelet):
       """End the refractory period."""
       self.refractory = 0
 
-    def form_coalition(self, csm) -> Coalition | None:
-      coalition = Coalition(nodes=[], attention_codelet=self)
-      focus_nodes, activation = self.focus_function(csm)
-      if not focus_nodes:
+    def form_coalitions(self, csm) -> list[Coalition]:
+      targets = list(self.focus_function(csm))
+      for focus_nodes in targets:
+        if not isinstance(focus_nodes, (list, tuple)):
+          raise TypeError(f"{self.focus_function.__name__} must return a list of node lists, one per coalition; "
+                          f"got an element of type {type(focus_nodes).__name__}. Wrap a single node list as [nodes].")
+      coalitions = []
+      for focus_nodes in targets:
+        if not focus_nodes:
+          continue
+        coalition = Coalition(nodes=[], attention_codelet=self)
+        coalition.form_coalition(focus_nodes)
+        self.logger.debug(f"Focus nodes: {focus_nodes}")
+        coalitions.append(coalition)
+      if not coalitions:
         self.logger.debug("No focus nodes found")
-        return None
-      coalition.form_coalition(focus_nodes)
-
-      self.logger.info(f"Formed coalition with {len(focus_nodes)} nodes and activation {coalition.activation:.3f}")
-      self.logger.debug(f"Focus nodes: {focus_nodes}")
-      self.logger.debug(f"Coalition: {coalition} with activation {coalition.activation:.3f}")
-      return coalition
+      self.logger.info(f"Formed {len(coalitions)} coalitions")
+      return coalitions

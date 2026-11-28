@@ -124,8 +124,8 @@ class GlobalWorkspace(Decayable):
         # Withdraw stale coalitions before a codelet's final refractory tick reaches zero.
         self.coalitions[:] = [c for c in self.coalitions if not is_refractory(c.attention_codelet)]
         for attention_codelet in self.attention_codelets:
-            coalition = attention_codelet.run(csm)
-            self.receive_coalition(coalition)
+            for coalition in attention_codelet.run(csm):
+                self.receive_coalition(coalition)
         self.coalitions[:] = [c for c in self.coalitions if not is_refractory(c.attention_codelet)]
         
         winning_coalition = self.competition()
