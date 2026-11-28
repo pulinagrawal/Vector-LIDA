@@ -44,7 +44,7 @@ Cognitive cycle (one per environment step):
 Usage, from the repository root::
 
     python -m gemma_vqa_agent.agent --embedder toy --train 60 --test 30
-    python -m gemma_vqa_agent.agent --embedder gemma --train 20 --test 10
+    python -m gemma_vqa_agent.agent --embedder ollama --train 20 --test 10
     python -m gemma_vqa_agent.agent --train 0 --test 30           # untrained baseline
 """
 from __future__ import annotations
@@ -356,9 +356,8 @@ def main(argv=None):
     ap.add_argument("--train", type=int, default=60, help="training episodes (0 = untrained)")
     ap.add_argument("--test", type=int, default=30, help="held-out evaluation episodes")
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--embedder", default="toy", choices=["gemma", "ollama", "toy"])
+    ap.add_argument("--embedder", default="toy", choices=["ollama", "toy"])
     ap.add_argument("--ollama-model", default="embeddinggemma-2:740m")
-    ap.add_argument("--truncate-dim", type=int, default=None, choices=[768, 512, 256, 128])
     ap.add_argument("--toy-acuity", type=float, default=0.02,
                     help="toy embedder: min fraction of the view a blob must cover to be seen")
     ap.add_argument("--deterministic", action="store_true",
@@ -366,9 +365,7 @@ def main(argv=None):
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
 
-    if args.embedder == "gemma":
-        embedder = make_embedder("gemma", truncate_dim=args.truncate_dim)
-    elif args.embedder == "ollama":
+    if args.embedder == "ollama":
         embedder = make_embedder("ollama", model=args.ollama_model)
     else:
         embedder = make_embedder("toy", min_blob_fraction=args.toy_acuity)

@@ -3,8 +3,8 @@
 These check the mechanics: perception, cue-directed actions, the answer being
 built in the CSM and reported only once conscious, and the LIDA procedural pipeline
 (procedural memory → action selection → behavior → sensory motor system).
-Set RUN_EMBEDDINGGEMMA2=1 to also run a small training run with the real
-``google/embeddinggemma-2`` model.
+Set RUN_OLLAMA=1 to also run a small training run with the real model
+(``embeddinggemma-2:740m`` on a local Ollama server).
 """
 import os
 import sys
@@ -246,13 +246,13 @@ def test_cycle_goes_through_the_procedural_pipeline():
     assert all(not is_internal(b.scheme.action_stream[0].action) for b in ran)
 
 
-@pytest.mark.skipif(os.environ.get("RUN_EMBEDDINGGEMMA2") != "1",
-                    reason="set RUN_EMBEDDINGGEMMA2=1 to run with google/embeddinggemma-2")
-def test_embeddinggemma2_smoke():
+@pytest.mark.skipif(os.environ.get("RUN_OLLAMA") != "1",
+                    reason="set RUN_OLLAMA=1 to run with embeddinggemma-2 on a local Ollama server")
+def test_ollama_smoke():
     """With the real model, a short train + evaluate run completes."""
-    from gemma_vqa_agent.embedders import EmbeddingGemma2Embedder
+    from gemma_vqa_agent.embedders import OllamaEmbedder
 
-    agent = VQALidaAgent(EmbeddingGemma2Embedder())
+    agent = VQALidaAgent(OllamaEmbedder())
     agent.run(VQAEnvironment(synthetic_samples(4, seed=1)), learn=True)
     assert len(agent.run(VQAEnvironment(synthetic_samples(3, seed=2)), learn=False)) == 3
 

@@ -19,7 +19,7 @@ Nothing in the agent computes the answer directly:
   is in the broadcast.
 
 All perception happens in the shared text/image embedding space of
-[`google/embeddinggemma-2`](https://huggingface.co/google/embeddinggemma-2), a 768-d space shared by
+EmbeddingGemma 2 (`embeddinggemma-2:740m`, served by a local Ollama server), a 768-d space shared by
 text and images. The agent only ever compares embeddings.
 
 ## Contents
@@ -31,7 +31,7 @@ gemma_vqa_agent/
 ├── actions.py       zoom:* / look:* motor plans, support:* internal actions, report reflex
 ├── perception.py    ActivePerception: feature detectors (ventral) and zoom/look targets (dorsal)
 ├── environment.py   VQAEnvironment (periphery / fovea / saccade / answer), synthetic + JSON data
-├── embedders.py     Embedder interface (+ embed_composite), EmbeddingGemma2Embedder, ToyEmbedder
+├── embedders.py     Embedder interface (+ embed_composite), OllamaEmbedder, ToyEmbedder
 ├── nodes.py         Node types: question, hypothesis, periphery, fixation, region, answer
 └── tests/           offline tests (toy embedder) + optional real-model test
 lidapy/internal_actions.py      InternalAction: an action that operates on the CSM
@@ -172,14 +172,11 @@ fixation.
 From the repository root (the `LLLIDA` directory), in the project's virtual environment:
 
 ```bash
-pip install "sentence-transformers>=6.1" transformers torchvision pillow numpy tqdm randomname pytest
+pip install pillow numpy tqdm randomname pytest
 ```
 
-- `torchvision` is required. EmbeddingGemma 2's processor needs it even for images, and loading the
-  model fails without it.
-- The first real run downloads the model weights (~1.4 GB) to `~/.cache/huggingface`.
-- The model runs on CUDA (bfloat16), Apple MPS (float32) or CPU (float32). The model card warns
-  against float16.
+- The real model runs in [Ollama](https://ollama.com): install it, start the server, and run
+  `ollama pull embeddinggemma-2:740m` once (~1.3 GB). No PyTorch is needed in the agent's process.
 
 ## Usage
 
@@ -188,18 +185,15 @@ pip install "sentence-transformers>=6.1" transformers torchvision pillow numpy t
 python -m gemma_vqa_agent.agent --embedder toy --train 0   --test 60
 python -m gemma_vqa_agent.agent --embedder toy --train 200 --test 60 -v
 
-# EmbeddingGemma 2 served by Ollama (recommended on a Mac: quantised, runs in Ollama's process)
+# EmbeddingGemma 2 served by Ollama (quantised, runs in Ollama's process)
 ollama pull embeddinggemma-2:740m     # once; the server must be running
 python -m gemma_vqa_agent.agent --embedder ollama --train 30 --test 30 --deterministic
-
-# EmbeddingGemma 2 through Sentence Transformers / PyTorch (keep runs small, see Resource notes)
-python -m gemma_vqa_agent.agent --embedder gemma --train 20 --test 10
 ```
 
 Main options: `--train N` (0 = untrained), `--test M`, `--seed`, `--deterministic` (insertion-ordered
 CSM, so the same seed reproduces a run exactly; also in the debug viewer), `--epsilon`, `--merge-threshold`
 (lower generalises more), `--toy-acuity` (the toy can't see blobs below this fraction of the view,
-so small objects need zooming), `--truncate-dim`, `-v` (per-question action sequences).
+so small objects need zooming), `--ollama-model`, `-v` (per-question action sequences).
 
 Python API:
 
@@ -247,7 +241,7 @@ Training makes the agent faster and times out less often. The accuracy differenc
 
 ```bash
 python -m pytest gemma_vqa_agent/tests lidapy/tests -q                                 # offline, ~10 s
-RUN_EMBEDDINGGEMMA2=1 python -m pytest gemma_vqa_agent/tests -q -k embeddinggemma2     # real model
+RUN_OLLAMA=1 python -m pytest gemma_vqa_agent/tests -q -k ollama                       # real model (Ollama)
 ```
 
 The offline tests check the mechanics: perception, `support` building the AnswerNode, the answer
@@ -258,9 +252,7 @@ command, timeouts being punished, and the training loop. The generic tests in
 ## Resource notes
 
 - Each new fixation embeds 1 fovea crop plus up to `grid²` (9) thumbnails.
-- **Memory:** an earlier larger real-model run drove an Apple-silicon Mac into heavy swap and filled
-  the disk. Keep real-model runs small (`--train 20 --test 10`), check `sysctl vm.swapusage` first,
-  and use `--truncate-dim 256` or `VQAConfig(grid=2)` if memory is tight.
+- Use `VQAConfig(grid=2)` to cut the number of images embedded per fixation.
 - Text embeddings are cached in memory; image embeddings are not.
 - **Ollama** (`--embedder ollama`, `OllamaEmbedder`): `embeddinggemma-2:740m` is NVFP4-quantised
   (1.3 GB) and runs on the GPU in Ollama's process, so the agent's process stays small. Images are

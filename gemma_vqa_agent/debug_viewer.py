@@ -530,8 +530,8 @@ def main(argv=None):
     ap.add_argument("--train", type=int, default=0, help="training episodes before viewing (0 = untrained)")
     ap.add_argument("--episodes", type=int, default=10, help="held-out episodes to step through")
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--embedder", choices=["toy", "gemma", "ollama"], default="toy",
-                    help="gemma loads EmbeddingGemma 2 (~1.2 GB; keep --train small)")
+    ap.add_argument("--embedder", choices=["toy", "ollama"], default="ollama",
+                    help="ollama uses EmbeddingGemma 2 on a local Ollama server (keep --train small)")
     ap.add_argument("--toy-acuity", type=float, default=0.02, help="toy: min view fraction a blob must cover")
     ap.add_argument("--learn", action="store_true", help="keep procedural learning on while viewing")
     ap.add_argument("--csm-decay", type=float, default=VQAConfig.csm_decay)

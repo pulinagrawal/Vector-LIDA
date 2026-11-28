@@ -15,15 +15,12 @@ much does this region support this answer".
 
 Implementations:
 
-``EmbeddingGemma2Embedder``
-    The real back-end: ``google/embeddinggemma-2`` (740M parameters, Gemma-4
-    based) through Sentence Transformers. Text, image, video and audio share a
-    768-d Matryoshka space that can be truncated to 512/256/128 dimensions.
-
 ``OllamaEmbedder``
-    The same model served by a local Ollama server (``embeddinggemma-2:740m``,
-    NVFP4-quantised, MLX runner). It runs in Ollama's own process on the GPU, so
-    it needs neither PyTorch nor the model's memory inside the agent's process.
+    The real back-end: EmbeddingGemma 2 (740M parameters, Gemma-4 based) served
+    by a local Ollama server (``embeddinggemma-2:740m``, NVFP4-quantised, MLX
+    runner). Text and images share a 768-d space. It runs in Ollama's own
+    process on the GPU, so it needs neither PyTorch nor the model's memory
+    inside the agent's process.
 
 ``ToyEmbedder``
     A tiny deterministic stand-in that "understands" the synthetic
@@ -182,7 +179,7 @@ class Embedder(ABC):
 
         Base implementation: the normalised sum of the text's query embedding and
         the image embeddings. Back-ends that natively embed interleaved
-        text+images (EmbeddingGemma 2 does) can override this.
+        text+images can override this.
 
         Args:
             text: Optional text (e.g. the question).
@@ -205,88 +202,12 @@ class Embedder(ABC):
         return l2_normalize(np.sum(parts, axis=0))
 
 
-class EmbeddingGemma2Embedder(Embedder):
-    """``google/embeddinggemma-2`` through Sentence Transformers.
-
-    Texts are encoded with the prompts shipped in the model's
-    ``config_sentence_transformers.json``: ``"SearchQuery"``
-    (``"task: search result | query: "``) for ``kind="query"`` and
-    ``"Document"`` (``"title: none | text: "``) for ``kind="document"``.
-    Images take no prompt, as the model card specifies.
-
-    Requirements: ``sentence-transformers>=6.1``, ``transformers`` with
-    EmbeddingGemma 2 support, and ``torchvision`` (needed by the model's
-    image/video processor).
-
-    Args:
-        model_id: Hugging Face model id or local path.
-        truncate_dim: Matryoshka dimension (768, 512, 256 or 128). ``None``
-            keeps the native 768.
-        device: torch device string; auto-detects CUDA, then Apple MPS, then CPU.
-        batch_size: Encode batch size. Each fixation embeds one fovea plus up
-            to ``grid**2`` parafoveal thumbnails, so keep this small on machines
-            with limited memory.
-
-    Notes:
-        The model card warns against float16, so the model runs in bfloat16 on
-        CUDA devices that support it and float32 everywhere else.
-    """
-
-    default_temperature = 0.02
-
-    def __init__(self, model_id: str = "google/embeddinggemma-2", truncate_dim: int | None = None,
-                 device: str | None = None, batch_size: int = 8):
-        super().__init__()
-        import torch
-        from sentence_transformers import SentenceTransformer
-
-        if device is None:
-            if torch.cuda.is_available():
-                device = "cuda"
-            elif torch.backends.mps.is_available():
-                device = "mps"
-            else:
-                device = "cpu"
-        dtype = torch.bfloat16 if device == "cuda" and torch.cuda.is_bf16_supported() else torch.float32
-        logger.info(f"Loading {model_id} on {device} ({dtype})")
-        self.model = SentenceTransformer(model_id, device=device, truncate_dim=truncate_dim,
-                                         model_kwargs={"torch_dtype": dtype})
-        self.batch_size = batch_size
-        # Sentence Transformers 6 renamed get_sentence_embedding_dimension.
-        get_dim = getattr(self.model, "get_embedding_dimension", None) or self.model.get_sentence_embedding_dimension
-        self._dim = truncate_dim or get_dim() or 768
-
-    @property
-    def dim(self) -> int:
-        """Embedding dimensionality (``truncate_dim`` if set, else 768)."""
-        return self._dim
-
-    def _encode(self, inputs, **kwargs) -> np.ndarray:
-        """Run ``SentenceTransformer.encode`` with normalised numpy output.
-
-        Args:
-            inputs: List of strings or PIL images.
-            **kwargs: Extra ``encode`` arguments (e.g. ``prompt_name``).
-        """
-        return np.asarray(self.model.encode(inputs, batch_size=self.batch_size, **kwargs,
-                                            normalize_embeddings=True, convert_to_numpy=True,
-                                            show_progress_bar=False), dtype=np.float32)
-
-    def _embed_texts(self, texts, kind):
-        """Encode texts with the model's query or document prompt."""
-        return self._encode(texts, prompt_name="SearchQuery" if kind == "query" else "Document")
-
-    def _embed_images(self, images):
-        """Encode images; no prompt is applied to non-text inputs."""
-        return self._encode(list(images))
-
-
 class OllamaEmbedder(Embedder):
     """EmbeddingGemma 2 served by a local `Ollama <https://ollama.com>`_ server.
 
-    Uses ``POST /api/embed``. Texts are sent as strings with the same prompts the
-    Sentence Transformers back-end uses (``"task: search result | query: "`` for
-    ``kind="query"``, ``"title: none | text: "`` for ``kind="document"``).
+    Uses ``POST /api/embed``. Texts are sent as strings with the model's prompts
+    (``"task: search result | query: "`` for ``kind="query"``,
+    ``"title: none | text: "`` for ``kind="document"``).
     Images are sent as ``{"image": <base64 PNG>}`` inputs, with no prompt.
 
     Args:
@@ -474,10 +395,9 @@ def make_embedder(name: str, **kwargs) -> Embedder:
     """Construct an embedder by name.
 
     Args:
-        name: ``"gemma"`` (aliases ``"embeddinggemma2"``, ``"embeddinggemma-2"``)
-            or ``"toy"``.
-        **kwargs: Passed to :class:`EmbeddingGemma2Embedder`, :class:`OllamaEmbedder`
-            (``model``, ``host``, ...) or :class:`ToyEmbedder` (``min_blob_fraction``).
+        name: ``"ollama"`` or ``"toy"``.
+        **kwargs: Passed to :class:`OllamaEmbedder` (``model``, ``host``, ...) or
+            :class:`ToyEmbedder` (``min_blob_fraction``).
 
     Returns:
         An :class:`Embedder` instance.
@@ -485,10 +405,8 @@ def make_embedder(name: str, **kwargs) -> Embedder:
     Raises:
         ValueError: For an unknown name.
     """
-    if name in ("gemma", "embeddinggemma2", "embeddinggemma-2"):
-        return EmbeddingGemma2Embedder(**kwargs)
     if name == "ollama":
         return OllamaEmbedder(**kwargs)
     if name == "toy":
         return ToyEmbedder(**kwargs)
-    raise ValueError(f"Unknown embedder {name!r}; expected 'gemma', 'ollama' or 'toy'")
+    raise ValueError(f"Unknown embedder {name!r}; expected 'ollama' or 'toy'")
