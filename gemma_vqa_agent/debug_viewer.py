@@ -521,7 +521,9 @@ class Viewer:
                 self.plt.pause(auto)
                 if not self.advance():
                     break
-        self.plt.show()
+        # block=True: under a debugger (debugpy/pydevd) matplotlib is switched to interactive mode,
+        # where a bare show() returns at once and the script would exit after the first cycle.
+        self.plt.show(block=True)
 
 
 def main(argv=None):
