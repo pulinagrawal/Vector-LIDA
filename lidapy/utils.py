@@ -206,20 +206,17 @@ class Node:
         combined_node.links = list(dict.fromkeys(link for node in nodes for link in node.links))
         return combined_node
 
-    def activate_linked_nodes(self):
-        """
-        Activate linked nodes based on the current node's activation and link strength.
-        
-        Args:
-            decay_rate (float): The rate at which activation decays for linked nodes.
+    def linked_nodes(self):
+        """Yield ``(neighbour, link_strength)`` for every node linked to this one.
+
+        Spreading activation reads this rather than updating neighbours in place, so the
+        CSM can apply all updates from one snapshot of activations (see
+        :meth:`~lidapy.csm.CurrentSituationalModel.run_activation_pass`).
         """
         for link in self.links:
             for node in link.nodes:
                 if node is not self:
-                    old_activation = node.activation
-                    # Link strength is a similarity and can be negative; activation cannot.
-                    node.activation = max(0.0, node.activation + self.activation * link.strength)
-                    logger.debug(f"Activated linked node {node} from {old_activation:.3f} to {node.activation:.3f}")
+                    yield node, link.strength
 
 def link_nodes(node1, node2):
     """Link two nodes, at most once: if they are already linked, return the existing link.
