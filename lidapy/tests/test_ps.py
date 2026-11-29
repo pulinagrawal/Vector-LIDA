@@ -42,7 +42,23 @@ def test_type_match_is_added_to_similarity():
     assert score([Symbol()], [Other("a")]) == pytest.approx(0.0)           # wrong type: nothing
     assert score([Symbol("a")], [Symbol("a")]) == pytest.approx(1.0 + t)   # similarity + type
     assert score([Symbol("a")], [Other("a")]) == pytest.approx(1.0)        # similarity alone
-    assert score([Symbol(), Other()], [Symbol("a")]) == pytest.approx(t / 2)
+    # fit t/2 (Other missing), coverage t (the one broadcast node is accounted for)
+    assert score([Symbol(), Other()], [Symbol("a")]) == pytest.approx(3 * t / 4)
+
+
+class Third(Symbol):
+    pass
+
+
+def test_scheme_that_accounts_for_the_whole_broadcast_wins():
+    """A context that is a subset of the broadcast fits fully but covers less, so the exact match wins."""
+    t = Scheme.type_match
+    broadcast = [Symbol("a"), Other("b"), Third("c")]
+    subset = score([Symbol(), Other()], broadcast)
+    exact = score([Symbol(), Other(), Third()], broadcast)
+    assert exact == pytest.approx(t)
+    assert subset == pytest.approx((t + 2 * t / 3) / 2)
+    assert exact > subset
 
 
 def stream(*actions):

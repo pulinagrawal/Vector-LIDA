@@ -254,13 +254,13 @@ def plot(agg: list[dict], path: Path):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Evaluate the LIDA VQA agent's performance",
                                  formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
-    ap.add_argument("--train", type=int, default=60, help="total training episodes per seed")
-    ap.add_argument("--test", type=int, default=30, help="held-out test episodes per seed")
+    ap.add_argument("--seeds", type=int, nargs="+", default=[0])
+    ap.add_argument("--train", type=int, default=50, help="total training episodes per seed")
+    ap.add_argument("--test", type=int, default=50, help="held-out test episodes per seed")
     ap.add_argument("--checkpoints", type=int, nargs="+", default=None,
                     help="training-episode counts to evaluate at (default: 0, train/4, train/2, 3train/4, train)")
     ap.add_argument("--max-cycles", type=int, default=VQAConfig.max_cycles_per_episode)
-    ap.add_argument("--embedder", default="ollama", choices=["ollama", "toy"])
+    ap.add_argument("--embedder", default="toy", choices=["ollama", "toy"])
     ap.add_argument("--ollama-model", default="embeddinggemma-2:740m")
     ap.add_argument("--toy-acuity", type=float, default=0.02)
     ap.add_argument("--no-deterministic", dest="deterministic", action="store_false",

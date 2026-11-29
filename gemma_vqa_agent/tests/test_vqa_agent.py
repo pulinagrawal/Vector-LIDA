@@ -311,23 +311,26 @@ def test_latest_fixation_is_the_most_active():
 
 
 def test_innate_schemes_match_the_broadcast_by_type():
-    """An innate scheme's empty context nodes match only by type: ``type_match`` per type present."""
+    """Innate schemes match by type only, and each codelet's broadcast has exactly one best innate scheme.
+
+    In particular the integration broadcast {question, fixation, hypothesis} selects
+    ``support:fixation``, not one of the saccades whose context is a subset of it.
+    """
     from lidapy.global_workspace import Coalition
 
     agent = VQALidaAgent(ToyEmbedder())
     perceive(agent, on_circle())
     t = SchemeUnit.type_match
     codelet = agent.gw.attention_codelets[0]
-    score = lambda name, nodes: scheme(agent, name).get_context_match_score(Coalition(nodes, codelet))  # noqa: E731
-    scene = agent._scene_focus(agent.csm)[0]
-    fixation = agent._fixation_focus(agent.csm)[0]
-    hypothesis = agent._hypothesis_focus(agent.csm)[0]
-    assert score("zoom:question", scene) == pytest.approx(t)
-    assert score("zoom:hypotheses", scene) == pytest.approx(0.0)
-    assert score("support:fixation", scene) == pytest.approx(t / 2)
-    assert score("support:fixation", fixation) == pytest.approx(t)
-    assert score("look:hypotheses", hypothesis) == pytest.approx(t)
-    assert score("report", hypothesis) == pytest.approx(0.0)
+    names = ["zoom:question", "zoom:hypotheses", "look:question", "look:hypotheses", "support:fixation", "report"]
+    expected = {"scene": "look:question", "fixation": "zoom:question",
+                "hypothesis": "zoom:hypotheses", "integration": "support:fixation"}
+    for focus, best in expected.items():
+        nodes = getattr(agent, f"_{focus}_focus")(agent.csm)[0]
+        scores = {n: scheme(agent, n).get_context_match_score(Coalition(nodes, codelet)) for n in names}
+        assert scores[best] == pytest.approx(t), focus                     # full fit and full coverage
+        assert all(s < scores[best] - 1e-9 for n, s in scores.items() if n != best), (focus, scores)
+        assert scores["report"] == pytest.approx(0.0)
 
 
 def test_deterministic_runs_repeat_exactly():

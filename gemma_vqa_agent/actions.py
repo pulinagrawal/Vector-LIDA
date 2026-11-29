@@ -233,9 +233,9 @@ def build_actions(embedder: Embedder, perception: ActivePerception, conscious_fi
     # A saccade's cue type is also what it expects.
     actions = [
         SchemeUnit(context=[QuestionNode(), FixationNode()], action=saccade_plan("zoom:question", QuestionNode, "fovea")),
-        SchemeUnit(context=[HypothesisNode()], action=saccade_plan("zoom:hypotheses", HypothesisNode, "fovea")),
+        SchemeUnit(context=[HypothesisNode(), FixationNode()], action=saccade_plan("zoom:hypotheses", HypothesisNode, "fovea")),
         SchemeUnit(context=[QuestionNode(), PeripheryNode()], action=saccade_plan("look:question", QuestionNode, "periphery")),
-        SchemeUnit(context=[HypothesisNode()], action=saccade_plan("look:hypotheses", HypothesisNode, "periphery")),
+        SchemeUnit(context=[QuestionNode(), HypothesisNode()], action=saccade_plan("look:hypotheses", HypothesisNode, "periphery")),
         SchemeUnit(context=[QuestionNode(), FixationNode(), HypothesisNode()],
                    action=support_action("support:fixation", fixation_cue, temperature, gain)),
         # SchemeUnit(context=[PeripheryNode()],

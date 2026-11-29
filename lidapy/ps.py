@@ -79,16 +79,30 @@ class Scheme:
         return context_node.similarity(node) + bonus
 
     def get_context_match_score(self, coalition) -> float:
-        if len(self.context) == 0:
-            self.logger.debug("No context, returning default score 0.3")
-            return 0.5 # If no context, assume zero match
+        """How well this scheme's context and the conscious broadcast fit each other.
 
-        match_score = 0
-        for node in self.context:
-            scores = [self.node_match(node, n) for n in coalition.get_nodes()]
-            match_score += max(scores)
-        match_score /= len(self.context)
-        self.logger.debug(f"Context match score: {match_score:.3f}")
+        The mean of two scores:
+
+        * **context fit**: for each context node, its best match in the broadcast, averaged
+          over the context (is everything the scheme expects present?);
+        * **broadcast coverage**: for each broadcast node, its best match in the context,
+          averaged over the broadcast (does the scheme account for what is conscious?).
+
+        Context fit alone ties every scheme whose context is a subset of the broadcast: for
+        a broadcast {question, fixation, hypothesis}, a {question, fixation} scheme fits as
+        fully as a {question, fixation, hypothesis} one. Coverage breaks that tie in favour
+        of the scheme that accounts for the whole broadcast.
+        """
+        if len(self.context) == 0:
+            self.logger.debug("No context, returning default score 0.5")
+            return 0.5
+        nodes = list(coalition.get_nodes())
+        if not nodes:
+            return 0.0
+        context_fit = sum(max(self.node_match(c, n) for n in nodes) for c in self.context) / len(self.context)
+        broadcast_coverage = sum(max(self.node_match(c, n) for c in self.context) for n in nodes) / len(nodes)
+        match_score = (context_fit + broadcast_coverage) / 2
+        self.logger.debug(f"Context match score: {match_score:.3f} (fit {context_fit:.3f}, coverage {broadcast_coverage:.3f})")
         return match_score
     
     def get_match_score(self, coalition) -> float:

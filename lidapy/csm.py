@@ -51,10 +51,11 @@ class CurrentSituationalModel(Decayable):
 
     def run(self, nodes):
         self.logger.debug(f"Running CSM with {len(nodes)} nodes")
-        nodes_before_decay = set(self.nodes)
+        nodes_before_decay = list(self.nodes)
         self.decay()
-        for node in nodes_before_decay - self.nodes:
-            unlink_node(node)
+        for node in nodes_before_decay:
+            if node not in self.nodes:
+                unlink_node(node)
         for node in nodes:
             self.add_node(node)
         self.run_structure_building_codelets()

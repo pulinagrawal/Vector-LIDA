@@ -69,7 +69,7 @@ from lidapy.ss import SensoryMemory, SensorySystem
 from lidapy.utils import link_nodes
 from lidapy.utils import get_logger
 
-from gemma_vqa_agent.actions import build_actions, latest_fixation, strongest_answer
+from gemma_vqa_agent.actions import _of, build_actions, latest_fixation, strongest_answer
 from gemma_vqa_agent.embedders import Embedder, make_embedder
 from gemma_vqa_agent.environment import VQAEnvironment, synthetic_samples
 from gemma_vqa_agent.nodes import FixationNode, HypothesisNode, PeripheryNode, QuestionNode
@@ -265,11 +265,10 @@ class VQALidaAgent:
     def _integration_focus(self, csm):
         """Integration concern: question and the fixations already conscious this episode (still in the CSM)."""
         nodes = csm.get_all_nodes()
-        present = set(map(id, nodes))
-        fixations = [g for g in self.conscious.fixations() if id(g) in present]
-        if not fixations:
+        fixation = latest_fixation(nodes)
+        if not fixation:
             return []
-        return [[n for n in nodes if isinstance(n, QuestionNode)] + [fixation] for fixation in fixations]
+        return [[n for n in nodes if isinstance(n, QuestionNode)] + [fixation] + [hyp] for hyp in _of(nodes, HypothesisNode)]
 
     @staticmethod
     def _answer_focus(csm):

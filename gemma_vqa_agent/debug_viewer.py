@@ -61,7 +61,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lidapy.internal_actions import is_internal  # noqa: E402
-from lidapy.ps import Behavior  # noqa: E402
+from lidapy.ps import Behavior, SchemeUnit  # noqa: E402
 
 from gemma_vqa_agent.actions import latest_fixation  # noqa: E402
 from gemma_vqa_agent.agent import VQAConfig, VQALidaAgent  # noqa: E402
@@ -88,6 +88,50 @@ def label(n) -> str:
     return str(n.content)
 
 
+def node_kind(n) -> str:
+    """Colour group of a node, a key of :data:`COLORS`."""
+    if isinstance(n, AnswerNode):
+        return "answer"
+    if isinstance(n, HypothesisNode):
+        return "hypothesis"
+    if isinstance(n, FixationNode):
+        return "fixation"
+    if isinstance(n, PeripheryNode):
+        return "scene"
+    if isinstance(n, QuestionNode):
+        return "question"
+    return "other"
+
+
+def csm_snapshot(nodes) -> dict:
+    """Every CSM node and every link between them, as plain data.
+
+    Returns ``{"nodes": [(label, activation, kind)], "links": [(label_a, label_b, strength, a_in, b_in)]}``.
+    Labels are made unique (``#2``, ``#3`` … on repeats) so links can name their endpoints. Each link is
+    listed once; ``a_in``/``b_in`` say whether an endpoint is itself in the CSM (a link to a node outside
+    it would mean ``unlink_node`` missed one).
+    """
+    nodes = list(nodes)
+    names, seen = {}, {}
+    for n in nodes:
+        base = label(n)
+        seen[base] = seen.get(base, 0) + 1
+        names[id(n)] = base if seen[base] == 1 else f"{base}#{seen[base]}"
+    in_csm = set(names)
+    links, done = [], set()
+    for n in nodes:
+        for link in n.links:
+            if link.key in done:
+                continue
+            done.add(link.key)
+            ends = [e for e in link.nodes]
+            for e in ends:
+                names.setdefault(id(e), label(e) + "†")
+            a, b = ends[0], ends[-1]
+            links.append((names[id(a)], names[id(b)], float(link.strength), id(a) in in_csm, id(b) in in_csm))
+    return {"nodes": [(names[id(n)], float(n.activation), node_kind(n)) for n in nodes], "links": links}
+
+
 def answers(nodes) -> dict[str, float]:
     """Activation of every AnswerNode among ``nodes``."""
     return {n.answer: float(n.activation) for n in nodes if isinstance(n, AnswerNode)}
@@ -112,8 +156,7 @@ class CycleProbe:
         gw_run, competition = gw.run, gw.competition
 
         def run(csm):
-            self.rec["csm"] = [(label(n), float(n.activation)) for n in csm.get_all_nodes()
-                               if not isinstance(n, (RegionNode, HypothesisNode))]
+            self.rec["csm"] = csm_snapshot(csm.get_all_nodes())
             return gw_run(csm)
 
         def compete():
@@ -127,7 +170,6 @@ class CycleProbe:
         gw.run, gw.competition = run, compete
         ps = agent.procedural_system
         ps_run = ps.run
-        innate = {id(scheme) for scheme in ps.pm.schemes}
 
         def observed_run(coalition):
             nodes = list(coalition.get_nodes())
@@ -143,7 +185,7 @@ class CycleProbe:
                 "path": path, "action": getattr(action, "name", None),
                 "stream": [a.name for a in behavior.stream] if behavior is not None and len(behavior.stream) > 1 else None,
                 "stream_pos": behavior.position + 1 if behavior is not None else None,
-                "top": [(round(sc, 3), "innate" if id(s) in innate else "learned",
+                "top": [(round(sc, 3), "innate" if isinstance(s, SchemeUnit) else "learned",
                          " → ".join(a.name for a in Behavior._flatten(s.action_stream)), round(s.base_activation, 3))
                         for sc, s in scored[:4]]}
             if action is not None:
@@ -289,7 +331,7 @@ class DebugSession:
 # ======================================================================================
 
 COLORS = {"scene": "#1e8a7a", "fixation": "#2f6fd0", "integration": "#7a4fc4", "hypothesis": "#b8418a",
-          "answer": "#d9711c"}
+          "answer": "#d9711c", "question": "#5f6b7a", "other": "#999999"}
 
 
 def describe(rec: dict) -> str:
@@ -303,7 +345,11 @@ def describe(rec: dict) -> str:
              f"({', '.join(f'{v:.3g}' for v in rec['bounds'])})")
     L.append(f"Q: {rec['question']}   choices: {', '.join(rec['choices'])}   truth: {rec['truth']}")
     L.append("")
-    L.append("CSM at competition: " + "  ".join(f"{n}={a:.2f}" for n, a in sorted(rec.get("csm", []))))
+    csm = rec.get("csm") or {"nodes": [], "links": []}
+    L.append(f"CSM at competition ({len(csm['nodes'])} nodes): "
+             + "  ".join(f"{n}={a:.2f}" for n, a, _ in csm["nodes"]))
+    L.append(f"  links ({len(csm['links'])}): "
+             + ("  ".join(f"{a}↔{b} {s:+.2f}" for a, b, s, *_ in csm["links"]) or "—"))
     L.append("")
     L.append("ATTENTION CODELETS (coalition = mean node activation × codelet activation)")
     for c in rec.get("codelets", []):
@@ -318,7 +364,12 @@ def describe(rec: dict) -> str:
     stale = [(n, a) for n, a in rec.get("pool", []) if not any(c.get("a") == a and c["name"] == n
                                                              for c in rec.get("codelets", []))]
     if stale:
-        L.append("    older coalitions still in the workspace: " + ", ".join(f"{n} {a:.3f}" for n, a in stale))
+        groups: dict[str, list[float]] = {}
+        for n, a in stale:
+            groups.setdefault(n, []).append(a)
+        L.append("    older coalitions still in the workspace: " + ", ".join(
+            f"{n} {a[0]:.3f}" if len(a) == 1 else f"{n} ×{len(a)} ({min(a):.3f}–{max(a):.3f})"
+            for n, a in groups.items()))
     if "winner" in rec:
         name, a, nodes = rec["winner"]
         L.append(f"  BROADCAST: {name} ({a:.3f}) → [{', '.join(nodes)}]")
@@ -375,10 +426,11 @@ class Viewer:
         self.save_dir = Path(save_dir) if save_dir else None
         if self.save_dir:
             self.save_dir.mkdir(parents=True, exist_ok=True)
-        self.fig = plt.figure(figsize=(16, 9.5))
-        gs = self.fig.add_gridspec(2, 3, width_ratios=[1.25, 0.8, 0.8], height_ratios=[1, 1.35],
-                                   left=0.02, right=0.99, top=0.92, bottom=0.02, wspace=0.08, hspace=0.12)
-        self.ax_scene = self.fig.add_subplot(gs[:, 0])
+        self.fig = plt.figure(figsize=(16, 10.5))
+        gs = self.fig.add_gridspec(2, 3, width_ratios=[1.25, 0.8, 0.8], height_ratios=[1, 1.25],
+                                   left=0.02, right=0.99, top=0.93, bottom=0.02, wspace=0.08, hspace=0.14)
+        self.ax_scene = self.fig.add_subplot(gs[0, 0])
+        self.ax_csm = self.fig.add_subplot(gs[1, 0])
         self.ax_per = self.fig.add_subplot(gs[0, 1])
         self.ax_fov = self.fig.add_subplot(gs[0, 2])
         self.ax_txt = self.fig.add_subplot(gs[1, 1:])
@@ -389,10 +441,11 @@ class Viewer:
     def draw(self, rec: dict):
         from matplotlib.patches import FancyArrowPatch, Rectangle
         self.rec = rec
-        for ax in (self.ax_scene, self.ax_per, self.ax_fov, self.ax_txt):
+        for ax in (self.ax_scene, self.ax_csm, self.ax_per, self.ax_fov, self.ax_txt):
             ax.clear()
             ax.set_xticks([])
             ax.set_yticks([])
+        self.draw_csm(rec)
         img = rec["image"]
         W, H = img.size
         ax = self.ax_scene
@@ -456,7 +509,7 @@ class Viewer:
                                   fontsize=11, color=COLORS.get(winner[0], "black"), loc="left")
         text = "\n".join(textwrap.fill(line, 95, subsequent_indent="      ") if len(line) > 95 else line
                          for line in describe(rec).split("\n"))
-        self.ax_txt.text(0.0, 1.0, text, family="monospace", fontsize=9.5, va="top", ha="left",
+        self.ax_txt.text(0.0, 1.0, text, family="monospace", fontsize=9, va="top", ha="left",
                          transform=self.ax_txt.transAxes)
         for s in self.ax_txt.spines.values():
             s.set_visible(False)
@@ -465,6 +518,47 @@ class Viewer:
         self.fig.canvas.draw_idle()
         if self.save_dir:
             self.save()
+
+    def draw_csm(self, rec: dict):
+        """Every CSM node (fill = activation, colour = kind) and every link (width and label = strength)."""
+        ax = self.ax_csm
+        csm = rec.get("csm") or {"nodes": [], "links": []}
+        nodes, links = csm["nodes"], csm["links"]
+        for s in ax.spines.values():
+            s.set_edgecolor("#cccccc")
+        ax.set_title(f"CSM at competition: {len(nodes)} nodes, {len(links)} links\n"
+                     f"fill = activation · edge label = link strength · black ring = broadcast", fontsize=10)
+        ax.set_xlim(-1.6, 1.6)
+        ax.set_ylim(-1.45, 1.55)
+        if not nodes:
+            ax.text(0, 0, "empty", ha="center", va="center", color="#999999")
+            return
+        # Circle layout, grouped by kind so related nodes sit together.
+        order = ["question", "scene", "fixation", "hypothesis", "answer", "other"]
+        ranked = sorted(nodes, key=lambda n: order.index(n[2]) if n[2] in order else len(order))
+        pos = {}
+        for i, (name, _, _) in enumerate(ranked):
+            t = np.pi / 2 - 2 * np.pi * i / len(ranked)
+            pos[name] = (np.cos(t), np.sin(t))
+        for a, b, s, a_in, b_in in links:
+            for end in (a, b):  # endpoints outside the CSM (should not happen): put them outside the circle
+                if end not in pos:
+                    pos[end] = (1.35 * np.cos(len(pos)), 1.15 * np.sin(len(pos)))
+            (x0, y0), (x1, y1) = pos[a], pos[b]
+            color = "#2e7d32" if s >= 0 else "#c62828"
+            ls = "-" if a_in and b_in else ":"
+            ax.plot([x0, x1], [y0, y1], color=color, lw=0.6 + 3.0 * min(abs(s), 1.0), ls=ls, alpha=0.75, zorder=1)
+            ax.text((x0 + x1) / 2, (y0 + y1) / 2, f"{s:+.2f}", fontsize=8, ha="center", va="center", color=color,
+                    zorder=3, bbox=dict(facecolor="white", edgecolor="none", alpha=0.85, pad=0.8))
+        winner = set(rec.get("winner", (None, None, []))[2])
+        for name, a, kind in nodes:
+            x, y = pos[name]
+            color = COLORS.get(kind, "#999999")
+            ax.scatter([x], [y], s=650, facecolor="white", edgecolor=color, lw=1.5, zorder=4)
+            ax.scatter([x], [y], s=650, color=color, alpha=float(np.clip(a, 0.0, 1.0)), lw=0, zorder=5)
+            if name in winner:
+                ax.scatter([x], [y], s=1050, facecolor="none", edgecolor="black", lw=2, zorder=6)
+            ax.text(x * 1.3, y * 1.27, f"{name}\n{a:.2f}", fontsize=8, ha="center", va="center", zorder=7)
 
     def save(self):
         rec = self.rec
