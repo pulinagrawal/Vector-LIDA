@@ -370,13 +370,15 @@ def main(argv=None):
     ap.add_argument("--ollama-model", default="embeddinggemma-2:740m")
     ap.add_argument("--toy-acuity", type=float, default=0.02,
                     help="toy embedder: min fraction of the view a blob must cover to be seen")
+    ap.add_argument("--no-cache", dest="cache", action="store_false",
+                    help="don't use the on-disk embedding cache (on by default for ollama)")
     ap.add_argument("--deterministic", action="store_true",
                     help="insertion-ordered CSM: the same seed reproduces a run exactly")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
 
     if args.embedder == "ollama":
-        embedder = make_embedder("ollama", model=args.ollama_model)
+        embedder = make_embedder("ollama", model=args.ollama_model, cache=args.cache)
     else:
         embedder = make_embedder("toy", min_blob_fraction=args.toy_acuity)
     agent = VQALidaAgent(embedder, VQAConfig(seed=args.seed, deterministic=args.deterministic))

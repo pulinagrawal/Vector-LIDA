@@ -17,6 +17,11 @@ Metrics per checkpoint (mean ± std across seeds, plus a 95% CI on accuracy):
 * ``accuracy_reported`` / ``accuracy_timeout``: accuracy split by how the answer
   was produced;
 * ``mean_cycles`` and ``mean_saccades`` per episode;
+* ``target_hit_rate``: episodes in which some fixation's bounds contained the
+  centre of the object the question is about (``meta["target"]``), and
+  ``start_hit_rate``, the same for the starting fixation alone (a hit by luck);
+  ``accuracy_target_seen`` / ``accuracy_target_missed`` split accuracy by it.
+  This shows whether the eye finds the object, independently of the answer;
 * ``action_mix``: fraction of cycles selecting each action (``None`` = no behavior);
 * ``schemes``: procedural-memory size; ``ms_per_cycle``: wall time.
 
@@ -24,11 +29,21 @@ Outputs (in ``--out``): ``summary.json`` (config + aggregated metrics),
 ``episodes.csv`` (one row per test episode), ``checkpoints.csv`` (one row per
 seed × checkpoint) and, if matplotlib is installed, ``learning_curve.png``.
 
+Datasets (``--dataset``, see :mod:`gemma_vqa_agent.data_sources` to add one):
+``synthetic`` (default), ``textvqa`` (multiple-choice TextVQA, downloaded on
+first use) and ``json`` (your own images). Datasets may set ``meta["qtype"]``
+(per-type accuracy columns) and ``meta["answers"]`` (adds ``vqa_accuracy``, the
+soft VQA score ``min(#humans who gave the answer / 3, 1)``). Metrics a dataset
+can't provide (e.g. target hits without ``meta["target"]``) are left out.
+
 Usage, from the repository root::
 
-    python -m gemma_vqa_agent.evaluate                                    # ollama, 3 seeds
+    python -m gemma_vqa_agent.evaluate                                    # synthetic, toy embedder
     python -m gemma_vqa_agent.evaluate --seeds 0 1 2 3 4 --train 100 --checkpoints 0 25 50 100
-    python -m gemma_vqa_agent.evaluate --embedder toy --seeds 0 1 2
+    python -m gemma_vqa_agent.evaluate --embedder ollama --seeds 0 1 2
+    python -m gemma_vqa_agent.evaluate --dataset textvqa --embedder ollama --train 50 --test 100
+    python -m gemma_vqa_agent.evaluate --dataset textvqa --embedder ollama --distractors ocr --n-choices 4
+    python -m gemma_vqa_agent.evaluate --dataset json --data my_vqa.json --test 20
 """
 from __future__ import annotations
 
@@ -46,16 +61,51 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from gemma_vqa_agent.agent import VQAConfig, VQALidaAgent
+from gemma_vqa_agent.data_sources import (TEST_SEED_OFFSET, _synthetic_qtype, add_dataset_args,  # noqa: F401
+                                          load_samples)
 from gemma_vqa_agent.embedders import make_embedder
-from gemma_vqa_agent.environment import VQAEnvironment, synthetic_samples
+from gemma_vqa_agent.environment import VQAEnvironment
 
-TEST_SEED_OFFSET = 10_000  # same convention as agent.main: test scenes never overlap training scenes
+
+def contains(box, point) -> bool:
+    """Whether normalised ``box`` = ``(x0, y0, x1, y1)`` contains ``point`` = ``(x, y)``."""
+    return box[0] <= point[0] <= box[2] and box[1] <= point[1] <= box[3]
+
+
+def target_fixations(bounds_seq, sample) -> dict:
+    """Target-hit metrics for one episode from the fovea bounds of each of its cycles.
+
+    A fixation is "on target" if its bounds contain the target object's centre.
+    Objects are small (radius ≤ 24 px of 512), so even the deepest zoom box
+    (1/8 of the image, 64 px) mostly contains the whole object when it contains
+    its centre.
+    """
+    target = sample.meta.get("target") if sample.meta else None
+    if not target or not bounds_seq:
+        return {"target_seen": None, "target_in_start": None, "target_final": None, "target_box": None}
+    on = [b for b in bounds_seq if contains(b, target["center"])]
+    return {"target_seen": bool(on), "target_in_start": contains(bounds_seq[0], target["center"]),
+            "target_final": contains(bounds_seq[-1], target["center"]),
+            "target_box": round(min(b[2] - b[0] for b in on), 4) if on else None}
 
 
 def question_type(question: str) -> str:
     """``"color"``, ``"shape"`` or ``"other"`` for a synthetic question."""
-    q = question.lower()
-    return "color" if q.startswith("what color") else "shape" if q.startswith("what shape") else "other"
+    return _synthetic_qtype(question)
+
+
+def sample_qtype(sample) -> str:
+    """The sample's question category: ``meta["qtype"]`` if the dataset set one."""
+    return (sample.meta or {}).get("qtype") or question_type(sample.question)
+
+
+def vqa_score(answer: str, sample) -> float | None:
+    """Soft VQA accuracy ``min(#humans who gave answer / 3, 1)``, if the sample has human answers."""
+    human = (sample.meta or {}).get("answers")
+    if not human:
+        return None
+    a = " ".join(answer.strip().lower().split())
+    return min(sum(" ".join(h.strip().lower().split()) == a for h in human) / 3, 1.0)
 
 
 class StepRecorder:
@@ -85,7 +135,7 @@ class StepRecorder:
 
 def make_agent_embedder(args):
     if args.embedder == "ollama":
-        return make_embedder("ollama", model=args.ollama_model)
+        return make_embedder("ollama", model=args.ollama_model, cache=args.cache)
     return make_embedder("toy", min_blob_fraction=args.toy_acuity)
 
 
@@ -97,6 +147,9 @@ def evaluate(agent: VQALidaAgent, recorder: StepRecorder, test_samples, seed: in
     results = agent.run(env, learn=False)
 
     actions = Counter(str(t["action"]) for t in agent.trace)
+    bounds = {}
+    for t in agent.trace:
+        bounds.setdefault(t["episode"], []).append(tuple(t["bounds"]))
     n_cycles = sum(actions.values())
     episodes = []
     for r in results:
@@ -104,25 +157,36 @@ def evaluate(agent: VQALidaAgent, recorder: StepRecorder, test_samples, seed: in
         sample = test_samples[r["index"]]
         episodes.append({
             "seed": seed, "checkpoint": checkpoint, "index": r["index"],
-            "qtype": question_type(r["question"]), "question": r["question"],
+            "qtype": sample_qtype(sample), "question": r["question"],
             "answer": r["answer"], "ground_truth": r["ground_truth"], "correct": r["correct"],
+            "vqa_score": vqa_score(r["answer"], sample),
             "n_choices": len(sample.choices), "saccades": r["fixations"],
             "cycles": rec["cycles"], "timed_out": rec["timed_out"], "seconds": round(rec["seconds"], 4),
+            **target_fixations(bounds.get(r["index"], []), sample),
         })
 
     def acc(rows):
         scored = [e["correct"] for e in rows if e["correct"] is not None]
         return sum(scored) / len(scored) if scored else None
 
+    def rate(key):
+        vals = [e[key] for e in episodes if e[key] is not None]
+        return statistics.mean(vals) if vals else None
+
     row = {
         "seed": seed, "checkpoint": checkpoint, "episodes": len(episodes),
         "accuracy": acc(episodes),
-        "chance": statistics.mean(1 / e["n_choices"] for e in episodes),
+        "vqa_accuracy": rate("vqa_score"),
+        "chance":statistics.mean(1 / e["n_choices"] for e in episodes),
         "timeout_rate": statistics.mean(e["timed_out"] for e in episodes),
         "accuracy_reported": acc([e for e in episodes if not e["timed_out"]]),
         "accuracy_timeout": acc([e for e in episodes if e["timed_out"]]),
         "mean_cycles": statistics.mean(e["cycles"] for e in episodes),
         "mean_saccades": statistics.mean(e["saccades"] for e in episodes),
+        "target_hit_rate": rate("target_seen"),
+        "start_hit_rate": rate("target_in_start"),
+        "accuracy_target_seen": acc([e for e in episodes if e["target_seen"]]),
+        "accuracy_target_missed": acc([e for e in episodes if e["target_seen"] is False]),
         "schemes": len(agent.procedural_system.pm.schemes),
         "ms_per_cycle": 1000 * sum(e["seconds"] for e in episodes) / max(n_cycles, 1),
         "action_mix": {a: c / n_cycles for a, c in sorted(actions.items())} if n_cycles else {},
@@ -137,8 +201,12 @@ def run_seed(args, embedder, seed: int):
     agent = VQALidaAgent(embedder, VQAConfig(seed=seed, deterministic=args.deterministic,
                                              max_cycles_per_episode=args.max_cycles))
     recorder = StepRecorder(agent)
-    train_samples = synthetic_samples(args.train, seed=seed) if args.train else []
-    test_samples = synthetic_samples(args.test, seed=seed + TEST_SEED_OFFSET)
+    train_samples = load_samples(args.dataset, "train", args.train, seed, args)
+    test_samples = load_samples(args.dataset, "test", args.test, seed, args)
+    if not test_samples:
+        raise SystemExit(f"dataset {args.dataset!r} returned no test samples")
+    if len(train_samples) < args.train:
+        print(f"  note: only {len(train_samples)} training samples available (asked for {args.train})")
 
     rows, episodes, trained, train_correct = [], [], 0, []
     for cp in args.checkpoints:
@@ -191,15 +259,26 @@ def fmt(stat, pct=False, digits=2):
     return f"{100 * m:.1f}±{100 * s:.1f}%" if pct else f"{m:.{digits}f}±{s:.{digits}f}"
 
 
+def qtypes(agg: list[dict]) -> list[str]:
+    """Question types that have an accuracy column, e.g. ``["color", "shape"]``."""
+    skip = {"reported", "timeout", "target_seen", "target_missed"}
+    return sorted({k[len("accuracy_"):] for a in agg for k in a
+                   if k.startswith("accuracy_") and k[len("accuracy_"):] not in skip})
+
+
 def print_report(agg: list[dict]):
-    cols = [("trained", None), ("accuracy", True), ("chance", True), ("color", True), ("shape", True),
-            ("timeout", True), ("acc|reported", True), ("acc|timeout", True), ("cycles", False),
-            ("saccades", False), ("schemes", False), ("ms/cycle", False)]
-    keys = [None, "accuracy", "chance", "accuracy_color", "accuracy_shape", "timeout_rate",
-            "accuracy_reported", "accuracy_timeout", "mean_cycles", "mean_saccades", "schemes", "ms_per_cycle"]
-    table = [[c for c, _ in cols]]
+    # (header, metric key, as percentage); columns that are empty for this dataset are dropped
+    cols = [("accuracy", "accuracy", True), ("vqa acc", "vqa_accuracy", True), ("chance", "chance", True),
+            *[(qt, f"accuracy_{qt}", True) for qt in qtypes(agg)],
+            ("timeout", "timeout_rate", True), ("acc|reported", "accuracy_reported", True),
+            ("acc|timeout", "accuracy_timeout", True), ("hit", "target_hit_rate", True),
+            ("start hit", "start_hit_rate", True), ("acc|hit", "accuracy_target_seen", True),
+            ("acc|miss", "accuracy_target_missed", True), ("cycles", "mean_cycles", False),
+            ("saccades", "mean_saccades", False), ("schemes", "schemes", False), ("ms/cycle", "ms_per_cycle", False)]
+    cols = [("trained", None, False)] + [c for c in cols if any(a.get(c[1]) for a in agg)]
+    table = [[c for c, _, _ in cols]]
     for a in agg:
-        table.append([str(a["checkpoint"])] + [fmt(a.get(k), pct) for (_, pct), k in zip(cols[1:], keys[1:])])
+        table.append([str(a["checkpoint"])] + [fmt(a.get(k), pct) for _, k, pct in cols[1:]])
     widths = [max(len(r[i]) for r in table) for i in range(len(cols))]
     print()
     for i, r in enumerate(table):
@@ -211,7 +290,8 @@ def print_report(agg: list[dict]):
     if ci:
         print(f"\nFinal accuracy after {final['checkpoint']} training episodes: "
               f"{100 * final['accuracy']['mean']:.1f}% (95% CI {100 * ci[0]:.1f}–{100 * ci[1]:.1f}%, "
-              f"{final['seeds']} seed(s)); chance {100 * final['chance']['mean']:.1f}%")
+              f"{final['seeds']} seed(s)); chance {100 * final['chance']['mean']:.1f}%"
+              + (f"; VQA accuracy {100 * final['vqa_accuracy']['mean']:.1f}%" if final.get("vqa_accuracy") else ""))
     print("Action mix (final): " + ", ".join(f"{a}={100 * v:.0f}%" for a, v in final["action_mix"].items()))
 
 
@@ -224,7 +304,7 @@ def plot(agg: list[dict], path: Path):
         return None
     x = [a["checkpoint"] for a in agg]
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4))
-    for key, label in [("accuracy", "overall"), ("accuracy_color", "color Qs"), ("accuracy_shape", "shape Qs")]:
+    for key, label in [("accuracy", "overall"), *[(f"accuracy_{qt}", f"{qt} Qs") for qt in qtypes(agg)]]:
         pts = [(xi, a[key]) for xi, a in zip(x, agg) if a.get(key)]
         if pts:
             xs, st = zip(*pts)
@@ -254,6 +334,7 @@ def plot(agg: list[dict], path: Path):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Evaluate the LIDA VQA agent's performance",
                                  formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    add_dataset_args(ap)
     ap.add_argument("--seeds", type=int, nargs="+", default=[0])
     ap.add_argument("--train", type=int, default=50, help="total training episodes per seed")
     ap.add_argument("--test", type=int, default=50, help="held-out test episodes per seed")
@@ -263,10 +344,15 @@ def main(argv=None):
     ap.add_argument("--embedder", default="toy", choices=["ollama", "toy"])
     ap.add_argument("--ollama-model", default="embeddinggemma-2:740m")
     ap.add_argument("--toy-acuity", type=float, default=0.02)
+    ap.add_argument("--no-cache", dest="cache", action="store_false",
+                    help="don't use the on-disk embedding cache (on by default for ollama)")
     ap.add_argument("--no-deterministic", dest="deterministic", action="store_false",
                     help="use the stock (address-ordered) CSM; runs are then not exactly reproducible")
-    ap.add_argument("--out", type=Path, default=Path("results") / time.strftime("eval_%Y%m%d_%H%M%S"))
+    ap.add_argument("--out", type=Path, default=None,
+                    help="output directory (default: results/eval_<dataset>_<timestamp>)")
     args = ap.parse_args(argv)
+    if args.out is None:
+        args.out = Path("results") / time.strftime(f"eval_{args.dataset}_%Y%m%d_%H%M%S")
 
     if args.checkpoints is None:
         args.checkpoints = sorted({0, args.train // 4, args.train // 2, 3 * args.train // 4, args.train})
@@ -276,7 +362,8 @@ def main(argv=None):
     logging.disable(logging.INFO)  # the environment logs every answer at INFO
 
     embedder = make_agent_embedder(args)
-    print(f"Evaluating ({args.embedder} embedder) seeds={args.seeds} checkpoints={args.checkpoints} "
+    print(f"Evaluating on {args.dataset} ({args.embedder} embedder) seeds={args.seeds} "
+          f"checkpoints={args.checkpoints} "
           f"test={args.test}")
     t0 = time.time()
     rows, episodes = [], []

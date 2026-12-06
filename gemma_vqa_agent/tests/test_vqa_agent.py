@@ -343,3 +343,58 @@ def test_deterministic_runs_repeat_exactly():
     for _ in range(3):
         junk = [object() for _ in range(1000)]  # shift memory addresses between runs  # noqa: F841
         assert run() == first
+
+
+def test_embedding_cache_is_transparent_and_persistent(tmp_path):
+    """A cached embedder gives the same vectors, the same agent trace, and serves a rerun from disk."""
+    from gemma_vqa_agent.embedders import CachedEmbedder
+
+    def run(embedder):
+        agent = VQALidaAgent(embedder, VQAConfig(seed=3, deterministic=True))
+        agent.run(VQAEnvironment(synthetic_samples(4, seed=1)), learn=True)
+        return [(t["episode"], t["bounds"], t["action"], t["commands"]) for t in agent.trace]
+
+    plain = run(ToyEmbedder(min_blob_fraction=0.02))
+    first = CachedEmbedder(ToyEmbedder(min_blob_fraction=0.02), tmp_path)
+    assert run(first) == plain and first.misses > 0
+    assert first.default_temperature == ToyEmbedder.default_temperature
+    first.close()
+
+    second = CachedEmbedder(ToyEmbedder(min_blob_fraction=0.02), tmp_path)  # fresh process, same file
+    assert run(second) == plain
+    assert second.misses == 0 and second.hits > 0
+    second.close()
+
+
+def test_embedding_cache_keys_on_content_and_fingerprint(tmp_path):
+    """Same pixels hit (wherever they came from); other pixels or another fingerprint miss."""
+    from gemma_vqa_agent.embedders import CachedEmbedder
+    emb = CachedEmbedder(ToyEmbedder(), tmp_path)
+    img = two_object_scene()
+    v = emb.embed_image(img)
+    assert emb.embed_image(img.copy()).tolist() == v.tolist() and (emb.hits, emb.misses) == (1, 1)
+    emb.embed_images([img.crop((0, 0, 128, 128)), img.crop((0, 0, 128, 128))])  # deduped in a batch
+    assert emb.misses == 2
+    other = CachedEmbedder(ToyEmbedder(min_blob_fraction=0.02), tmp_path)
+    assert other.path != emb.path
+    other.embed_image(img)
+    assert other.misses == 1
+
+
+def test_embedding_cache_segments_survive_a_torn_write(tmp_path):
+    """Each writer appends to its own segment; a partial last record is ignored on reload."""
+    from gemma_vqa_agent.embedders import CachedEmbedder
+    img = two_object_scene()
+    a = CachedEmbedder(ToyEmbedder(), tmp_path)
+    v = a.embed_image(img)
+    a.close()
+    b = CachedEmbedder(ToyEmbedder(), tmp_path)
+    b.embed_image(img.crop((0, 0, 128, 128)))                 # a second writer, a second segment
+    b.close()
+    segments = sorted(b.path.glob("*.bin"))
+    assert len(segments) == 2
+    with open(segments[-1], "ab") as f:
+        f.write(b"\x00" * 17)                                  # simulate a crash mid-record
+    c = CachedEmbedder(ToyEmbedder(), tmp_path)
+    assert len(c) == 2
+    assert c.embed_image(img).tolist() == v.tolist() and c.misses == 0

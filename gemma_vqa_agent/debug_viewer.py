@@ -273,7 +273,7 @@ class DebugSession:
     def trained(cls, train: int = 200, episodes: int = 10, seed: int = 0, embedder: str = "toy",
                 acuity: float = 0.02, learn: bool = False, config: VQAConfig | None = None, verbose: bool = True):
         """Build an agent, train it on ``train`` synthetic episodes, and return a session on held-out ones."""
-        emb = make_embedder("toy", min_blob_fraction=acuity) if embedder == "toy" else make_embedder(embedder)
+        emb = make_embedder("toy", min_blob_fraction=acuity) if embedder == "toy" else make_embedder(embedder, cache=True)
         agent = VQALidaAgent(emb, config or VQAConfig(seed=seed))
         if train:
             env = VQAEnvironment(synthetic_samples(train, seed=seed))
