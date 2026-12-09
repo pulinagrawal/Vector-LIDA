@@ -58,9 +58,15 @@ For more details on actuators, please refer to the [lidapy/actuators.py](./actua
 
 ### Attention and the global workspace
 
+An `AttentionCodelet`'s `focus_function(csm)` returns a list of node lists;
+`form_coalitions` turns each non-empty list into a `Coalition`, so one codelet
+can enter several coalitions into the workspace per cycle. The coalitions'
+activation is the nodes' mean activation weighted by the codelet's activation.
+
 `AttentionCodelet` and `GlobalWorkspace` implement the attentional blink by
 default. A broadcast consumes its winning coalition and makes its codelet
-refractory for the next two cycles, during which it forms no coalition. The
+refractory for the next two cycles, during which it forms no coalitions and
+its other coalitions are withdrawn. The
 workspace returns `None` when there is no eligible coalition.
 
 Set `AttentionCodelet(focus_function, refractory_cycles=0)` to disable the

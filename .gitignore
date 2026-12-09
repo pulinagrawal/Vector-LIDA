@@ -11,3 +11,5 @@ recordings/
 videos/
 
 venv/
+# embedding cache (gemma_vqa_agent.embedders.CachedEmbedder)
+.cache/
