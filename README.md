@@ -272,4 +272,19 @@ docs/images/            figures used in this README
 
 ## References
 
-    (Coming Soon)
+If you use lidapy in your research, please cite the LIDA tutorial paper:
+
+S. Franklin, T. Madl, S. Strain, U. Faghihi, D. Dong, S. Kugele, J. Snaider, P. Agrawal and S. Chen.
+"A LIDA cognitive model tutorial." *Biologically Inspired Cognitive Architectures*, 16, 105–130, 2016.
+
+```bibtex
+@article{franklin2016lida,
+  title={A LIDA cognitive model tutorial},
+  author={Franklin, Stan and Madl, Tamas and Strain, Steve and Faghihi, Usef and Dong, Daqi and Kugele, Sean and Snaider, Javier and Agrawal, Pulin and Chen, Sheng},
+  journal={Biologically Inspired Cognitive Architectures},
+  volume={16},
+  pages={105--130},
+  year={2016},
+  publisher={Elsevier}
+}
+```
