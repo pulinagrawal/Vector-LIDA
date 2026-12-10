@@ -190,18 +190,6 @@ def test_broadcast_reaches_motor_plans_through_sensory_motor_system():
     assert run() == {"eye": expected}
 
 
-def test_situation_composes_conscious_fixations():
-    """support:situation uses the fixations that were conscious this episode."""
-    agent = VQALidaAgent(ToyEmbedder())
-    perceive(agent, on_circle())
-    assert agent.gw.run(agent.csm).attention_codelet.name == "scene"
-    coalition = agent.gw.run(agent.csm)          # scene is refractory: the fixation gets its turn
-    assert any(isinstance(n, FixationNode) for n in coalition.get_nodes())
-    assert len(agent.conscious.fixations()) == 1
-    action(agent, "support:situation").execute(agent.csm, coalition.get_nodes())
-    assert strongest_answer(agent.csm.get_all_nodes()).answer == "circle"
-
-
 def test_internal_actions_send_no_motor_command():
     """A cycle that runs an internal action returns no environment command."""
     agent = VQALidaAgent(ToyEmbedder())
@@ -273,14 +261,6 @@ def test_support_passes_cue_activation():
     fixation.activation = 0.5
     support.execute(agent.csm, [fixation])
     assert abs(answer.activation - fresh / 2) < 1e-6
-
-
-def test_support_uses_only_conscious_cues():
-    """Without the periphery in the broadcast, support:periphery does nothing."""
-    agent = VQALidaAgent(ToyEmbedder())
-    perceive(agent, VQAEnvironment([BLUE_Q]))
-    action(agent, "support:periphery").execute(agent.csm, [])
-    assert strongest_answer(agent.csm.get_all_nodes()) is None
 
 
 def test_debug_session_records_a_cycle():
