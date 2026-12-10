@@ -176,7 +176,7 @@ class VQALidaAgent:
         # Procedural memory is fixed: no learning, and no decay (with nothing reinforcing
         # schemes, decay would only delete them).
         temperature = cfg.temperature if cfg.temperature is not None else embedder.default_temperature
-        actions = build_actions(embedder, p, self.conscious.fixations, temperature, cfg.support_gain)
+        actions = build_actions(temperature, cfg.support_gain)
         self.procedural_system = ProceduralSystem(
             ProceduralMemory(schemes=actions, learning=False, decaying=False),
             ActionSelection(), learning=False)

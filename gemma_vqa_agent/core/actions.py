@@ -19,11 +19,6 @@ support:fixation    internal action  QuestionNode,             strengthen the An
                                      FixationNode              hypothesis most similar to the
                                                                newest conscious fixation aligned
                                                                with the conscious question
-support:periphery   internal action  PeripheryNode             same, cued by the whole-scene periphery
-support:situation   internal action  QuestionNode,             same, cued by a composite of the
-                                     FixationNode              question and every fixation that has
-                                                               been conscious this episode (strength
-                                                               = their mean current activation)
 report              motor plan       AnswerNode                ``{"answer": ...}`` for the AnswerNode
                                                                in the conscious broadcast
 ==================  ===============  ========================  ======================================
@@ -39,7 +34,7 @@ the broadcast nodes of that type.
 ``support`` builds the answer as a CSM structure by passing activation from a
 conscious cue to a hypothesis. For cue node ``c`` (activation ``a_c``) and
 hypotheses ``h_1..h_K``, the cue is first aligned with the conscious question
-node(s) ``q`` (except for the situation cue, which already contains the question)::
+node(s) ``q``::
 
     c'  = normalize(c + q)
     p   = softmax(cos(c', h_k) / temperature)
@@ -51,8 +46,7 @@ percept that has faded in the CSM gives little support, and the answer itself
 fades unless fresh evidence keeps arriving. The answer becomes conscious only
 when its coalition wins the Global Workspace; ``report`` then sends it.
 
-Cues come **only from the conscious broadcast** (or, for the situation, from what
-has been conscious this episode), never directly from the CSM. This holds for
+Cues come **only from the conscious broadcast**, never directly from the CSM. This holds for
 saccades too: the Global Workspace delivers the broadcast to the sensory motor
 system (:class:`lidapy.sms.SensoryMotorSystem`), which passes it to the motor
 plan alongside the dorsal update. The plan uses the broadcast to filter the
@@ -70,8 +64,6 @@ returned by :func:`build_actions`.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
-
 import numpy as np
 
 from lidapy.utils import Node, link_nodes
@@ -79,10 +71,9 @@ from lidapy.actuators import MotorPlan
 from lidapy.internal_actions import InternalAction
 from lidapy.ps import SchemeUnit
 
-from gemma_vqa_agent.core.embedders import Embedder, l2_normalize
+from gemma_vqa_agent.core.embedders import l2_normalize
 from gemma_vqa_agent.core.nodes import (AnswerNode, FixationNode, HypothesisNode, PeripheryNode,
                                    QuestionNode, RegionNode)
-from gemma_vqa_agent.core.perception import ActivePerception
 
 
 def _of(nodes, cls):
@@ -144,39 +135,52 @@ def select_target(targets: list[Node], cues: list[Node]):
 
 # -- support (internal: builds the answer structure in the CSM) ----------------------
 
-def support_action(name: str, cue: Callable[[object, list], tuple[np.ndarray, float] | None],
-                   temperature: float, gain: float, align_with_question: bool = True) -> InternalAction:
-    """An internal action that strengthens the AnswerNode best matching a cue.
+def support_match(cue: Node, questions: list[Node], hyps: list[Node], temperature: float, gain: float):
+    """The arithmetic of ``support``: align the cue with the questions, then match it to the hypotheses.
+
+    Shared by :func:`support_action` and the viewers, so what they display is what the agent does.
+
+    Args:
+        cue: The cue node (its features and activation are used).
+        questions: QuestionNodes to align the cue with; the cue alone if empty.
+        hyps: At least two hypothesis nodes.
+        temperature: Softmax temperature over hypothesis similarities.
+        gain: Maximum activation added by one fully confident support.
+
+    Returns:
+        ``(sims, p, k, inc)``: cosine of the aligned cue to each hypothesis, their
+        softmax, the index of the best hypothesis, and the activation it gains.
+    """
+    c = cue.features
+    if questions:
+        c = l2_normalize(np.sum([c, *(q.features for q in questions)], axis=0))
+    sims = np.array([float(c @ h.features) for h in hyps])
+    p = np.exp((sims - sims.max()) / temperature)
+    p /= p.sum()
+    k, K = int(p.argmax()), len(hyps)
+    inc = cue.activation * gain * (p[k] - 1 / K) * K / (K - 1)
+    return sims, p, k, inc
+
+
+def support_action(name: str, temperature: float, gain: float) -> InternalAction:
+    """An internal action that strengthens the AnswerNode best matching the newest conscious fixation.
 
     Args:
         name: Action name.
-        cue: ``cue(csm, broadcast_nodes)`` returns ``(embedding, activation)`` of the
-            cue, or ``None`` if the cue is not available.
         temperature: Softmax temperature over hypothesis similarities.
         gain: Maximum activation added by one fully confident support.
-        align_with_question: If true, the cue is aligned with the QuestionNode(s) in the
-            broadcast (their normalised sum) before it is matched against the
-            hypotheses. Set it false for cues that already contain the question.
     """
     def operation(csm, broadcast_nodes):
-        found = cue(csm, broadcast_nodes)
+        cue_node = latest_fixation(broadcast_nodes)
         hyps = _of(csm.get_all_nodes(), HypothesisNode)
-        if found is None or len(hyps) < 2:
+        if cue_node is None or len(hyps) < 2:
             return []
-        c, strength = found
         # Align the cue with the conscious question: the hypothesis that gets support is the
         # one most similar to the question+cue composite, not to the cue alone.
         questions = _of(broadcast_nodes, QuestionNode)
-        if align_with_question and questions:
-            c = l2_normalize(np.sum([c, *(q.features for q in questions)], axis=0))
-        sims = np.array([float(c @ h.features) for h in hyps])
-        p = np.exp((sims - sims.max()) / temperature)
-        p /= p.sum()
-        k, K = int(p.argmax()), len(hyps)
-        inc = strength * gain * (p[k] - 1 / K) * K / (K - 1)
+        _, _, k, inc = support_match(cue_node, questions, hyps, temperature, gain)
         best = hyps[k]
         node = next((a for a in _of(csm.get_all_nodes(), AnswerNode) if a.answer == best.answer), None)
-        cue_node = latest_fixation(broadcast_nodes)
         if node is None:
             node = AnswerNode(f"answer:{best.answer}", 0.0, features=best.features, answer=best.answer)
             link_nodes(node, best)
@@ -184,24 +188,16 @@ def support_action(name: str, cue: Callable[[object, list], tuple[np.ndarray, fl
         else:
             created = []
         node.activation = min(1.0, node.activation + inc)
-        if cue_node is not None:
-            link_nodes(node, cue_node)
-        if align_with_question:
-            for question in questions:
-                link_nodes(node, question)
+        for linked in (cue_node, *questions):
+            link_nodes(node, linked)
         return created
     return InternalAction(name, operation)
 
 
-def build_actions(embedder: Embedder, perception: ActivePerception, conscious_fixations: Callable[[], list],
-                  temperature: float, gain: float) -> list[SchemeUnit]:
+def build_actions(temperature: float, gain: float) -> list[SchemeUnit]:
     """Create the innate schemes, one per action (``report`` included).
 
     Args:
-        embedder: For composite (situation) embeddings.
-        perception: Supplies the question text for the situation composite.
-        conscious_fixations: Returns the fixation nodes that were in a conscious
-            broadcast this episode, in order.
         temperature: Softmax temperature used by ``support``.
         gain: Maximum activation added by one ``support``.
 
@@ -209,21 +205,6 @@ def build_actions(embedder: Embedder, perception: ActivePerception, conscious_fi
         One :class:`SchemeUnit` per action, whose context holds empty nodes of the
         types the action expects in the broadcast. ``report`` is the last one.
     """
-    def fixation_cue(csm, nodes):
-        g = latest_fixation(nodes)
-        return None if g is None else (g.features, g.activation)
-
-    def periphery_cue(csm, nodes):
-        p = _of(nodes, PeripheryNode)
-        return (p[0].features, p[0].activation) if p else None
-
-    def situation_cue(csm, nodes):
-        fixations = conscious_fixations()
-        if not fixations:
-            return None
-        emb = embedder.embed_composite(perception.question, image_embeddings=[g.features for g in fixations])
-        return emb, float(np.mean([g.activation for g in fixations]))
-
     def report_policy(dorsal_update, broadcast):
         answer = strongest_answer(broadcast)
         return {"answer": None if answer is None else answer.answer}
@@ -237,12 +218,7 @@ def build_actions(embedder: Embedder, perception: ActivePerception, conscious_fi
         SchemeUnit(context=[QuestionNode(), PeripheryNode()], action=saccade_plan("look:question", QuestionNode, "periphery")),
         SchemeUnit(context=[QuestionNode(), HypothesisNode()], action=saccade_plan("look:hypotheses", HypothesisNode, "periphery")),
         SchemeUnit(context=[QuestionNode(), FixationNode(), HypothesisNode()],
-                   action=support_action("support:fixation", fixation_cue, temperature, gain)),
-        # SchemeUnit(context=[PeripheryNode()],
-        #            action=support_action("support:periphery", periphery_cue, temperature, gain)),
-        # SchemeUnit(context=[QuestionNode(), FixationNode()],
-        #            action=support_action("support:situation", situation_cue, temperature, gain,
-        #                                         align_with_question=False)),
+                   action=support_action("support:fixation", temperature, gain)),
         SchemeUnit(context=[AnswerNode()], action=MotorPlan("report", report_policy)),
     ]
     return actions

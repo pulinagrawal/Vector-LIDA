@@ -105,22 +105,19 @@ cue*; embedding similarity decides *where the eye lands* or *which hypothesis ge
 | `look:question` | motor | QuestionNode | fixate the half-size box of the scene (previewed from the periphery) most similar to the question |
 | `look:hypotheses` | motor | HypothesisNode | same, best match to any hypothesis |
 | `support:fixation` | internal | FixationNode | strengthen the AnswerNode of the hypothesis most similar to the latest fixation |
-| `support:periphery` | internal | PeripheryNode | same, cued by the whole-scene periphery |
-| `support:situation` | internal | QuestionNode, FixationNode | same, cued by `embed_composite(question, conscious fixations)` |
 | `report` | motor reflex | AnswerNode | send the answer of the AnswerNode in the broadcast |
 
 `support` passes activation from a conscious cue to an answer. It adds
 `a_cue × gain × (p_best − 1/K) × K/(K−1)` to the AnswerNode, where `a_cue` is the cue's current
 activation and `p` is a softmax over the cue's cosine similarity to the K hypotheses. A flat match
-adds nothing, and a faded percept adds little. Cues come only from the broadcast (or, for the
-situation, from what has been conscious), never directly from the CSM.
+adds nothing, and a faded percept adds little. Cues come only from the broadcast, never directly
+from the CSM.
 
 Each action's innate scheme has a context of **empty nodes** (e.g. `FixationNode()`), one per node
 type it is about. An action is selectable only if the broadcast shares at least one of those types,
-so a scene broadcast offers the question-cued saccades, `support:periphery` and `support:situation`;
-a fixation or integration broadcast offers the question-cued saccades, `support:fixation` and
-`support:situation`; and a hypothesis broadcast offers the hypothesis-cued saccades,
-`support:fixation` and `support:situation`. A type that is present adds only `TYPE_MATCH` (0.01) to the match, so innate
+so a scene broadcast offers the question-cued saccades; a fixation or integration broadcast offers
+the question-cued saccades and `support:fixation`; and a hypothesis broadcast offers the
+hypothesis-cued saccades and `support:fixation`. A type that is present adds only `TYPE_MATCH` (0.01) to the match, so innate
 schemes score very low and any learned scheme with positive value outranks them. A saccade's cue is its expected type: the eye goes to the
 dorsal target that best matches the broadcast nodes of that type. The Global Workspace delivers the
 broadcast to the sensory motor system (`lidapy.sms.SensoryMotorSystem`, a broadcast receiver), which
