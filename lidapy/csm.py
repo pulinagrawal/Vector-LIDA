@@ -4,6 +4,40 @@ from lidapy.utils import Decayable, get_logger, unlink_node
 
 logger = get_logger(__name__)
 
+
+class OrderedNodeSet:
+    """A set of nodes that iterates in insertion order.
+
+    The CSM's node container. A plain ``set`` of nodes iterates in
+    memory-address order, so ties (e.g. between equally active nodes) would
+    break differently from run to run; insertion order makes runs reproducible.
+    """
+
+    def __init__(self):
+        self._items: dict = {}
+
+    def add(self, node):
+        self._items[node] = None
+
+    def remove(self, node):
+        del self._items[node]
+
+    def discard(self, node):
+        self._items.pop(node, None)
+
+    def clear(self):
+        self._items.clear()
+
+    def __contains__(self, node):
+        return node in self._items
+
+    def __iter__(self):
+        return iter(list(self._items))
+
+    def __len__(self):
+        return len(self._items)
+
+
 class CurrentSituationalModel(Decayable):
     def __init__(self, ccq_maxlen=50, sbcs=None, memories=None, spread_rate=0.3):
         """
@@ -14,7 +48,7 @@ class CurrentSituationalModel(Decayable):
         """
         self.spread_rate = spread_rate
 
-        self.nodes = set()
+        self.nodes = OrderedNodeSet()
         Decayable.__init__(self, self.nodes)
         self.logger = get_logger(self.__class__.__name__)
 

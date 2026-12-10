@@ -323,6 +323,14 @@ class ProceduralSystem:
         self.logger.info(f"Selected behavior {self.selected_behavior}")
         return self.selected_behavior
 
+    def receive_broadcast(self, winning_coalition):
+        """Global Workspace broadcast receiver: select a behavior for the broadcast.
+
+        Register the procedural system in ``GlobalWorkspace(broadcast_receivers=[...])``
+        and read the result from :attr:`selected_behavior` (see :meth:`run`).
+        """
+        self.selected_behavior = self.run(winning_coalition)
+
     def learn(self, winning_coalition):
         active_behavior = self.acs.active_behavior
         if active_behavior is None:

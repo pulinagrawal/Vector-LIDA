@@ -87,6 +87,7 @@ class GlobalWorkspace(Decayable):
 
     def __init__(self, attention_codelets=None, broadcast_receivers=None):
         self.coalitions = []
+        self.winning_coalition = None  # this cycle's broadcast (None if nothing won)
         Decayable.__init__(self, self.coalitions)
         self.logger = get_logger(self.__class__.__name__)
 
@@ -129,7 +130,8 @@ class GlobalWorkspace(Decayable):
         self.coalitions[:] = [c for c in self.coalitions if not is_refractory(c.attention_codelet)]
         
         winning_coalition = self.competition()
-        if winning_coalition is None:  
+        self.winning_coalition = winning_coalition
+        if winning_coalition is None:
             self.logger.debug("No winning coalition")
             return None
 
@@ -145,6 +147,7 @@ class GlobalWorkspace(Decayable):
     def reset(self):
         """Empty the workspace and end its codelets' refractory periods."""
         self.coalitions.clear()
+        self.winning_coalition = None
         for codelet in self.attention_codelets:
             if hasattr(codelet, "reset"):
                 codelet.reset()

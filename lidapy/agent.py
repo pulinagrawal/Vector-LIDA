@@ -9,7 +9,11 @@ modules sit between sensing and action:
 - run_reactive_lida: Sensory System -> Sensory-Motor System
 - run_alarm_lida:    Sensory System -> Procedural System -> Sensory-Motor System
 - run_lida / minimally_conscious_agent: Sensory System -> CSM -> Global
-  Workspace -> Procedural System -> Sensory-Motor System
+  Workspace -> Procedural System -> Sensory-Motor System (or, for an internal
+  action, the CSM)
+
+cognitive_cycle runs one such cycle on stimuli that were already sensed, for
+agents that drive their own loop (e.g. to act at episode boundaries).
 """
 from abc import ABC, abstractmethod
 from types import SimpleNamespace
@@ -17,6 +21,7 @@ from typing import Any
 
 from tqdm import tqdm
 
+from lidapy.internal_actions import is_internal
 from lidapy.utils import get_logger
 
 class Environment(ABC):
@@ -85,7 +90,8 @@ def run_reactive_lida(environment, lida_agent, steps=100):
         current_stimuli = environment.execute(motor_commands=motor_commands)
 
         associated_nodes = lida_agent.sensory_system.process(current_stimuli)
-        motor_commands = lida_agent.sensory_motor_system.run(dorsal_update=associated_nodes)
+        motor_commands = lida_agent.sensory_motor_system.run(
+            dorsal_update=lida_agent.sensory_system.dorsal_update)
 
 
 def run_alarm_lida(environment, lida_agent, steps=100):
@@ -117,35 +123,71 @@ def run_alarm_lida(environment, lida_agent, steps=100):
         )
 
         motor_commands = lida_agent.sensory_motor_system.run(
-            selected_behavior=selected_behavior, dorsal_update=associated_nodes
+            selected_behavior=selected_behavior,
+            dorsal_update=lida_agent.sensory_system.dorsal_update
         )
 
-def execute_cognitive_cycle(current_motor_commands, environment, lida_agent):
+def cognitive_cycle(stimuli, lida_agent):
     """
-    Run one full cognitive cycle: sense, update CSM, compete in the Global Workspace,
-    select a behavior, and produce the next motor commands.
+    Run one full cognitive cycle on stimuli that have already been sensed.
+
+    The stimuli go through the sensory system (ventral nodes to the CSM, dorsal
+    nodes kept as its ``dorsal_update``); the Global Workspace broadcasts the
+    winning coalition to its receivers, among them the procedural system, which
+    selects a behavior. The behavior's current action then runs: an internal
+    action operates on the CSM; a motor plan runs in the sensory-motor system.
+
+    The procedural system must be one of the Global Workspace's broadcast
+    receivers. The action that ran is recorded as ``lida_agent.executed_action``
+    (``None`` if no action ran), for observers such as traces.
 
     Args:
-        current_motor_commands: Motor commands from the previous cycle (or None).
-        environment (Environment): The environment to interact with.
+        stimuli: The sensory stimuli for this cycle.
         lida_agent (dict or object): Agent components (sensory_system, csm, gw,
             procedural_system, sensory_motor_system).
 
     Returns:
-        The motor commands to apply in the next cycle.
+        The motor commands for the environment, or None if nothing won the
+        competition, no action was selected, or the action was internal.
     """
     lida_agent = _as_agent(lida_agent)
-    current_stimuli = environment.execute(motor_commands=current_motor_commands)
-    associated_nodes = lida_agent.sensory_system.process(current_stimuli)
+    if lida_agent.procedural_system not in lida_agent.gw.broadcast_receivers:
+        raise ValueError("The procedural system must be a broadcast receiver of the Global Workspace")
 
-    lida_agent.csm.run(associated_nodes)
+    ventral_nodes = lida_agent.sensory_system.process(stimuli)
+    lida_agent.csm.run(ventral_nodes)
     winning_coalition = lida_agent.gw.run(lida_agent.csm)
-    
-    selected_behavior = lida_agent.procedural_system.run(winning_coalition)
-    current_motor_commands = lida_agent.sensory_motor_system.run(selected_behavior=selected_behavior,
-                                               dorsal_update=associated_nodes,
-                                               winning_coalition=winning_coalition)
-    return current_motor_commands
+    action = selected_behavior = None
+    if winning_coalition is not None:
+        # The procedural system selected this behavior when it received the broadcast.
+        selected_behavior = lida_agent.procedural_system.selected_behavior
+        if selected_behavior is not None:
+            action = selected_behavior.find_action(winning_coalition)
+    lida_agent.executed_action = action
+    if action is None:
+        return None
+    if is_internal(action):
+        action.execute(lida_agent.csm, winning_coalition.get_nodes())
+        return None
+    return lida_agent.sensory_motor_system.run(selected_behavior=selected_behavior,
+                                              dorsal_update=lida_agent.sensory_system.dorsal_update,
+                                              winning_coalition=winning_coalition)
+
+
+def execute_cognitive_cycle(current_motor_commands, environment, lida_agent):
+    """
+    Apply the previous cycle's motor commands, sense, and run one cognitive cycle.
+
+    Args:
+        current_motor_commands: Motor commands from the previous cycle (or None).
+        environment (Environment): The environment to interact with.
+        lida_agent (dict or object): Agent components, as for :func:`cognitive_cycle`.
+
+    Returns:
+        The motor commands to apply in the next cycle.
+    """
+    current_stimuli = environment.execute(motor_commands=current_motor_commands)
+    return cognitive_cycle(current_stimuli, lida_agent)
 
 def minimally_conscious_agent(environment, lida_agent, steps=100):
     """
