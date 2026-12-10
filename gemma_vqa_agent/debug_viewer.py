@@ -261,8 +261,9 @@ class DebugSession:
     def __init__(self, agent: VQALidaAgent, env: VQAEnvironment, learn: bool = False):
         self.agent, self.env = agent, env
         self.probe = CycleProbe(agent)
-        agent.procedural_system.pm.learn = learn
-        agent.procedural_system.is_learning = learn
+        ps = agent.procedural_system
+        ps.learning = ps.pm.learning = learn
+        ps.pm.decaying = learn
         agent.episode = None
         self._commands = None
         self.past_bounds: list = []        # the fovea's bounds this episode, in order

@@ -93,7 +93,7 @@ def test_procedural_selection_skips_blink_and_resumes():
     csm.add_node(Node("strong", 1.0))
     gw = GlobalWorkspace([AttentionCodelet(focus_on("strong"), refractory_cycles=1)])
     action = MotorPlan("action", lambda dorsal_update, broadcast: {})
-    procedural = ProceduralSystem(ProceduralMemory(actions=[action], learn=False), learn=False)
+    procedural = ProceduralSystem(ProceduralMemory(actions=[action], learning=False), learning=False)
 
     assert procedural.run(gw.run(csm)) is not None
     assert procedural.run(gw.run(csm)) is None

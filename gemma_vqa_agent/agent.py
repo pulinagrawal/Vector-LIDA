@@ -338,13 +338,14 @@ class VQALidaAgent:
         Args:
             env: The environment.
             learn: ``True`` runs lidapy's built-in procedural learning. ``False``
-                evaluates with procedural memory frozen.
+                evaluates with procedural memory frozen (no new schemes, no decay).
 
         Returns:
             ``env.results``.
         """
-        self.procedural_system.pm.learn = learn
-        self.procedural_system.is_learning = learn
+        ps = self.procedural_system
+        ps.learning = ps.pm.learning = learn
+        ps.pm.decaying = learn
         self.episode = None
         commands = None
         for _ in range(self.config.max_cycles_per_episode * len(env.samples) + 1):

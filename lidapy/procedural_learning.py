@@ -176,8 +176,7 @@ class LearningProceduralMemory(ProceduralMemory):
         innate = [a if isinstance(a, SchemeUnit) else SchemeUnit(action=a) for a in actions]
         for unit in innate:
             unit.base_activation = innate_activation
-        super().__init__(schemes=innate, learn=False)
-        self.decayables = []  # learned values must not silently decay away
+        super().__init__(schemes=innate, decaying=False)  # learned values must not silently decay away
         self.innate = innate
         self._innate_of = {id(u.action): u for u in innate}
         self.learned: list[SchemeUnit] = []

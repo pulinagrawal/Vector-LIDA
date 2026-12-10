@@ -127,8 +127,9 @@ def make_config(args) -> VQAConfig:
 def fresh_agent(embedder, args) -> VQALidaAgent:
     """An untrained agent with procedural memory frozen; one per question so questions run in isolation."""
     agent = VQALidaAgent(embedder, make_config(args))
-    agent.procedural_system.pm.learn = False
-    agent.procedural_system.is_learning = False
+    ps = agent.procedural_system
+    ps.learning = ps.pm.learning = False
+    ps.pm.decaying = False
     return agent
 
 

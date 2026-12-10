@@ -138,8 +138,12 @@ class SchemeUnit(Scheme):
         return f"SchemeUnit(context={self.context}, action={self.action}, result={self.result})"
 
 class ProceduralMemory:
-    def __init__(self, actions: List[MotorPlan|InternalAction]=None, schemes :List[Scheme]=None, learn=True): # type: ignore
-        self.learn = learn
+    def __init__(self, actions: List[MotorPlan|InternalAction]=None, schemes :List[Scheme]=None, learning=True, decaying=True): # type: ignore
+        # learning: whether run() learns new schemes from each broadcast.
+        # decaying: whether schemes decay each cycle. Unreinforced schemes, innate ones
+        # included, decay below threshold and are removed; set False to keep memory fixed.
+        self.learning = learning
+        self.decaying = decaying
         self.schemes = []
         # decay_rate is the saturation rate (alpha) of Decayable's decay; these values give the
         # per-cycle factors 0.9 (activation) and 0.991 (base activation) at activation 1.
@@ -198,6 +202,8 @@ class ProceduralMemory:
         return best_scheme # type: ignore
 
     def decay(self):
+        if not self.decaying:
+            return
         for decayable in self.decayables:
             decayable.decay()
         self.logger.debug("Decayed all schemes")
@@ -207,7 +213,7 @@ class ProceduralMemory:
         self.logger.debug(f"Running with winning coalition: {winning_coalition}")
         self.receive_broadcast(winning_coalition)
         best_scheme = self.find_best_matching_scheme(winning_coalition)
-        if self.learn:
+        if self.learning:
             self.learn_schemes(best_scheme, winning_coalition)
         return best_scheme
 
@@ -293,12 +299,12 @@ class ProceduralSystem:
     # broadcast; otherwise instructionist learning creates a new scheme from
     # the executed context/action with the broadcast as its expected result.
     # See Kugele & Franklin, "Learning In LIDA" (2021), Section 5.5.
-    def __init__(self, procedural_memory, action_selection=None, learn=True, match_threshold=0.5):
+    def __init__(self, procedural_memory, action_selection=None, learning=True, match_threshold=0.5):
         self.pm = procedural_memory
         self.acs = action_selection if action_selection is not None else ActionSelection()
         self.selected_behavior = None
         self.logger = get_logger(self.__class__.__name__)
-        self.is_learning = learn
+        self.learning = learning  # selectionist and instructionist learning from each broadcast
         self.match_threshold = match_threshold
 
     def run(self, winning_coalition):
@@ -308,7 +314,7 @@ class ProceduralSystem:
             return None
         # The new broadcast is the "result" of the previously executed
         # behavior, so learning must happen before that behavior is replaced.
-        if self.is_learning:
+        if self.learning:
             self.learn(winning_coalition)
         self.logger.debug(f"Processing coalition {winning_coalition}")
         best_scheme = self.pm.run(winning_coalition)
