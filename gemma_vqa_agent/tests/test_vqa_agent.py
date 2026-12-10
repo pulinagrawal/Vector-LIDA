@@ -18,12 +18,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from lidapy.internal_actions import is_internal  # noqa: E402
 from lidapy.ps import Behavior, SchemeUnit  # noqa: E402
 
-from gemma_vqa_agent.actions import strongest_answer  # noqa: E402
-from gemma_vqa_agent.agent import VQAConfig, VQALidaAgent  # noqa: E402
-from gemma_vqa_agent.embedders import PALETTE, ToyEmbedder  # noqa: E402
-from gemma_vqa_agent.environment import CENTER_BOX, FULL_VIEW, VQAEnvironment, VQASample, synthetic_samples  # noqa: E402
-from gemma_vqa_agent.nodes import AnswerNode, FixationNode, HypothesisNode, QuestionNode  # noqa: E402
-from gemma_vqa_agent.perception import child_boxes  # noqa: E402
+from gemma_vqa_agent.core.actions import strongest_answer  # noqa: E402
+from gemma_vqa_agent.core.agent import VQAConfig, VQALidaAgent  # noqa: E402
+from gemma_vqa_agent.core.embedders import PALETTE, ToyEmbedder  # noqa: E402
+from gemma_vqa_agent.core.environment import CENTER_BOX, FULL_VIEW, VQAEnvironment, VQASample  # noqa: E402
+from gemma_vqa_agent.data.synthetic import synthetic_samples  # noqa: E402
+from gemma_vqa_agent.core.nodes import AnswerNode, FixationNode, HypothesisNode, QuestionNode  # noqa: E402
+from gemma_vqa_agent.core.perception import child_boxes  # noqa: E402
 
 
 def two_object_scene():
@@ -89,7 +90,7 @@ def test_perception_fills_csm_and_dorsal_stream():
     kinds = {n.kind for n in agent.csm.get_all_nodes()}
     assert kinds == {"question", "hypothesis", "periphery", "fixation"}
     assert len([n for n in agent.csm.get_all_nodes() if isinstance(n, HypothesisNode)]) == 3
-    sources = [r.source for r in agent.perception.dorsal_update()]
+    sources = [r.source for r in agent.sensory_system.dorsal_update]
     assert sources.count("periphery") == 9 and sources.count("fovea") == 9
 
 
@@ -109,13 +110,13 @@ def test_zoom_goes_two_levels_below_a_look_box():
     agent = VQALidaAgent(ToyEmbedder())
     env = on_circle()
     perceive(agent, env)
-    zooms = lambda: [r.box for r in agent.perception.dorsal_update() if r.source == "fovea"]  # noqa: E731
+    zooms = lambda: [r.box for r in agent.sensory_system.dorsal_update if r.source == "fovea"]  # noqa: E731
     assert zooms() == child_boxes(BLUE_BOX)
     perceive(agent, env, {"eye": zooms()[4]})                 # 1/4 of the image
     assert all(abs((b[2] - b[0]) - 0.125) < 1e-6 for b in zooms())
     perceive(agent, env, {"eye": zooms()[4]})                 # 1/8: the deepest level
     assert zooms() == []
-    dorsal, broadcast = agent.perception.dorsal_update(), agent.csm.get_all_nodes()
+    dorsal, broadcast = agent.sensory_system.dorsal_update, agent.csm.get_all_nodes()
     assert action(agent, "zoom:question").emit_command(dorsal, broadcast) == {"eye": None}
     assert action(agent, "look:question").emit_command(dorsal, broadcast)["eye"] is not None
 
@@ -148,7 +149,7 @@ def test_answer_is_reported_only_once_conscious():
     agent.gw.reset()
     winner = agent.gw.run(agent.csm)
     assert weak in winner.get_nodes()
-    behavior = agent.procedural_system.run(winner)
+    behavior = agent.procedural_system.selected_behavior        # selected on receiving the broadcast
     act = behavior.find_action(winner)
     assert act.name == "report"
     assert act.emit_command([], winner.get_nodes()) == {"answer": "square"}
@@ -159,7 +160,7 @@ def test_eye_movement_lands_on_cued_region(name, start):
     """look (from the centre) and zoom (inside the circle's look box) fixate a box overlapping the blue circle."""
     agent = VQALidaAgent(ToyEmbedder())
     perceive(agent, VQAEnvironment([BLUE_Q], start_bounds=start))
-    cmd = action(agent, name).emit_command(agent.perception.dorsal_update(), agent.csm.get_all_nodes())
+    cmd = action(agent, name).emit_command(agent.sensory_system.dorsal_update, agent.csm.get_all_nodes())
     x0, y0, x1, y1 = cmd["eye"]
     blue, red = (180 / 256, 220 / 256), (30 / 256, 70 / 256)
     assert x0 < blue[1] and x1 > blue[0] and y0 < blue[1] and y1 > blue[0]
@@ -171,7 +172,7 @@ def test_broadcast_reaches_motor_plans_through_sensory_motor_system():
     agent = VQALidaAgent(ToyEmbedder())
     perceive(agent, VQAEnvironment([BLUE_Q], start_bounds=CENTER_BOX))
     sms = agent.sensory_motor_system
-    dorsal = agent.perception.dorsal_update()
+    dorsal = agent.sensory_system.dorsal_update
     winner = agent.gw.run(agent.csm)
     assert sms.broadcast == winner.get_nodes()                   # the GW delivered the broadcast
     behavior = Behavior(scheme(agent, "look:question"), winner)
@@ -235,7 +236,7 @@ def test_cycle_goes_through_the_procedural_pipeline():
     selected, ran = [], []
     ps_run, sms_run = agent.procedural_system.run, agent.sensory_motor_system.run
     agent.procedural_system.run = lambda coalition: selected.append(ps_run(coalition)) or selected[-1]
-    agent.sensory_motor_system.run = lambda **kw: (ran.append(kw["selected_behavior"]), sms_run(**kw))
+    agent.sensory_motor_system.run = lambda **kw: ran.append(kw["selected_behavior"]) or sms_run(**kw)
     env = VQAEnvironment([BLUE_Q])
     commands, stimuli = None, None
     for _ in range(agent.config.max_cycles_per_episode):
@@ -252,7 +253,7 @@ def test_cycle_goes_through_the_procedural_pipeline():
                     reason="set RUN_OLLAMA=1 to run with embeddinggemma-2 on a local Ollama server")
 def test_ollama_smoke():
     """With the real model, a short run completes."""
-    from gemma_vqa_agent.embedders import OllamaEmbedder
+    from gemma_vqa_agent.core.embedders import OllamaEmbedder
 
     agent = VQALidaAgent(OllamaEmbedder())
     assert len(agent.run(VQAEnvironment(synthetic_samples(3, seed=2)))) == 3
@@ -284,7 +285,7 @@ def test_support_uses_only_conscious_cues():
 
 def test_debug_session_records_a_cycle():
     """The debug viewer's session runs real agent cycles and records their internals."""
-    from gemma_vqa_agent.debug_viewer import DebugSession, describe
+    from gemma_vqa_agent.viz.debug_viewer import DebugSession, describe
 
     session = DebugSession(VQALidaAgent(ToyEmbedder()), VQAEnvironment([BLUE_Q, BLUE_Q]))
     rec = session.step()
@@ -299,7 +300,7 @@ def test_debug_session_records_a_cycle():
 
 def test_latest_fixation_is_the_most_active():
     """The newest fixation node is found by activation: older ones have decayed in the CSM."""
-    from gemma_vqa_agent.actions import latest_fixation
+    from gemma_vqa_agent.core.actions import latest_fixation
 
     agent = VQALidaAgent(ToyEmbedder())
     env = VQAEnvironment([BLUE_Q])
@@ -334,10 +335,10 @@ def test_innate_schemes_match_the_broadcast_by_type():
         assert scores["report"] == pytest.approx(0.0)
 
 
-def test_deterministic_runs_repeat_exactly():
-    """With ``deterministic=True`` two agents with the same seed produce identical traces."""
+def test_runs_repeat_exactly():
+    """Two agents with the same seed produce identical traces (the CSM keeps insertion order)."""
     def run():
-        agent = VQALidaAgent(ToyEmbedder(min_blob_fraction=0.02), VQAConfig(seed=3, deterministic=True))
+        agent = VQALidaAgent(ToyEmbedder(min_blob_fraction=0.02), VQAConfig(seed=3))
         agent.run(VQAEnvironment(synthetic_samples(6, seed=1)))
         return [(t["episode"], t["bounds"], t["action"], t["commands"]) for t in agent.trace]
     first = run()
@@ -348,10 +349,10 @@ def test_deterministic_runs_repeat_exactly():
 
 def test_embedding_cache_is_transparent_and_persistent(tmp_path):
     """A cached embedder gives the same vectors, the same agent trace, and serves a rerun from disk."""
-    from gemma_vqa_agent.embedders import CachedEmbedder
+    from gemma_vqa_agent.core.embedders import CachedEmbedder
 
     def run(embedder):
-        agent = VQALidaAgent(embedder, VQAConfig(seed=3, deterministic=True))
+        agent = VQALidaAgent(embedder, VQAConfig(seed=3))
         agent.run(VQAEnvironment(synthetic_samples(4, seed=1)))
         return [(t["episode"], t["bounds"], t["action"], t["commands"]) for t in agent.trace]
 
@@ -369,7 +370,7 @@ def test_embedding_cache_is_transparent_and_persistent(tmp_path):
 
 def test_embedding_cache_keys_on_content_and_fingerprint(tmp_path):
     """Same pixels hit (wherever they came from); other pixels or another fingerprint miss."""
-    from gemma_vqa_agent.embedders import CachedEmbedder
+    from gemma_vqa_agent.core.embedders import CachedEmbedder
     emb = CachedEmbedder(ToyEmbedder(), tmp_path)
     img = two_object_scene()
     v = emb.embed_image(img)
@@ -384,7 +385,7 @@ def test_embedding_cache_keys_on_content_and_fingerprint(tmp_path):
 
 def test_embedding_cache_segments_survive_a_torn_write(tmp_path):
     """Each writer appends to its own segment; a partial last record is ignored on reload."""
-    from gemma_vqa_agent.embedders import CachedEmbedder
+    from gemma_vqa_agent.core.embedders import CachedEmbedder
     img = two_object_scene()
     a = CachedEmbedder(ToyEmbedder(), tmp_path)
     v = a.embed_image(img)

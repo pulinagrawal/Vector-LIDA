@@ -5,13 +5,18 @@ outputs.
 
 **Ventral path:** sensory-memory feature detectors whose nodes enter the CSM.
 
-* ``detect_question``  – question node + one hypothesis node per choice (once per episode)
+* ``detect_question``   – the question node (once per episode)
+* ``detect_hypotheses`` – one hypothesis node per choice (once per episode)
 * ``detect_periphery`` – whole-image, low-resolution context node (once per episode)
 * ``detect_fovea``     – a fixation node whenever the eye moves (revisits included)
 
-**Dorsal path:** :meth:`ActivePerception.dorsal_update`, the saccade targets
-handed directly to motor plans. They never enter the CSM, as in LIDA's dorsal
+**Dorsal path:** dorsal feature detectors whose nodes are the saccade targets.
+The sensory system stores them as its ``dorsal_update`` and the sensory motor
+system hands them to motor plans. They never enter the CSM, as in LIDA's dorsal
 stream.
+
+* ``detect_look_targets`` – look targets (computed once per episode)
+* ``detect_zoom_targets`` – zoom targets (recomputed whenever the eye moves)
 
 * *look* targets: ``grid × grid`` overlapping half-size boxes of the whole
   scene, previewed from the **low-resolution periphery** (once per episode).
@@ -28,7 +33,7 @@ centre half-size box. ``look`` lands at half-image scale, and with
 ``min_box=0.12`` ``zoom`` goes down to 1/4 and then 1/8 of the image.
 
 Perception computes **no answer evidence**. Answers are built in the CSM by
-internal actions that procedural memory selects (see :mod:`gemma_vqa_agent.actions`).
+internal actions that procedural memory selects (see :mod:`gemma_vqa_agent.core.actions`).
 """
 from __future__ import annotations
 
@@ -36,9 +41,9 @@ import numpy as np
 
 from lidapy.utils import get_logger
 
-from gemma_vqa_agent.embedders import Embedder
-from gemma_vqa_agent.environment import FULL_VIEW, crop_box
-from gemma_vqa_agent.nodes import (Box, FixationNode, HypothesisNode, PeripheryNode,
+from gemma_vqa_agent.core.embedders import Embedder
+from gemma_vqa_agent.core.environment import FULL_VIEW, crop_box
+from gemma_vqa_agent.core.nodes import (Box, FixationNode, HypothesisNode, PeripheryNode,
                                    QuestionNode, RegionNode)
 
 logger = get_logger(__name__)
@@ -86,8 +91,8 @@ def _fmt(box: Box) -> str:
 class ActivePerception:
     """Episode-level perceptual state, the ventral feature detectors and the dorsal saccade targets.
 
-    Register the detectors in this order: question, periphery, fovea. The
-    previews need the question embedding (their activation is question relevance).
+    Register the question sensor before the eye sensors: the target previews need the
+    question embedding (their activation is question relevance).
 
     Args:
         embedder: Joint text/image embedder.
@@ -98,9 +103,12 @@ class ActivePerception:
 
     Attributes:
         question_emb: The current question's embedding (``None`` before the first cycle).
+        hypotheses: The episode's :class:`HypothesisNode` per choice (empty before the first cycle).
         bounds: The fovea's current bounds (``None`` before the first cycle).
+        periphery: The episode's :class:`PeripheryNode` (``None`` before the first cycle).
         look_targets: Half-size boxes of the scene (``RegionNode``, ``source="periphery"``).
         zoom_targets: Half-size boxes within the current bounds (``RegionNode``, ``source="fovea"``).
+        zoom_bounds: The bounds :attr:`zoom_targets` were computed for.
         cycle: Perception cycles this episode.
     """
 
@@ -117,14 +125,13 @@ class ActivePerception:
         """Forget all episode state (called when a new episode starts)."""
         self.question: str | None = None
         self.question_emb: np.ndarray | None = None
+        self.hypotheses: list[HypothesisNode] = []
         self.bounds: Box | None = None
+        self.periphery: PeripheryNode | None = None
         self.look_targets: list[RegionNode] = []
         self.zoom_targets: list[RegionNode] = []
+        self.zoom_bounds: Box | None = None
         self.cycle = 0
-
-    def dorsal_update(self) -> list[RegionNode]:
-        """The current saccade targets (look + zoom), for motor plans."""
-        return self.look_targets + self.zoom_targets
 
     def _targets(self, image, boxes, frame: Box, source: str) -> list[RegionNode]:
         """Embed previews of ``boxes`` cropped from ``image`` (which shows ``frame``)."""
@@ -137,36 +144,44 @@ class ActivePerception:
 
     # -- ventral feature detectors -------------------------------------------------
     def detect_question(self, stimuli):
-        """Question + hypothesis nodes on the episode's first cycle, else ``None``.
+        """The question node on the episode's first cycle, else ``None``.
 
-        ``base_activation=1`` keeps them in the decaying CSM for the whole episode.
+        ``base_activation=1`` keeps it in the decaying CSM for the whole episode.
         """
         if stimuli.get("done") or self.question is not None:
             return None
         self.question = stimuli["question"]
         self.question_emb = self.embedder.embed_text(self.question, kind="query")
-        texts = [self.hypothesis_template.format(question=self.question, choice=c)
+        return QuestionNode(self.question, 1.0, features=self.question_emb, base_activation=1.0)
+
+    def detect_hypotheses(self, stimuli):
+        """One hypothesis node per answer choice on the episode's first cycle, else ``None``.
+
+        Each is the question with that choice filled in (``hypothesis_template``).
+        ``base_activation=1`` keeps them in the decaying CSM for the whole episode.
+        """
+        if stimuli.get("done") or self.hypotheses:
+            return None
+        texts = [self.hypothesis_template.format(question=stimuli["question"], choice=c)
                  for c in stimuli["choices"]]
         hyps = self.embedder.embed_texts(texts, kind="query")
-        return ([QuestionNode(self.question, 1.0, features=self.question_emb, base_activation=1.0)]
-                + [HypothesisNode(f"hypothesis:{c}", 1.0, features=h, base_activation=1.0, answer=c)
-                   for c, h in zip(stimuli["choices"], hyps)])
+        self.hypotheses = [HypothesisNode(f"hypothesis:{c}", 1.0, features=h, base_activation=1.0, answer=c)
+                           for c, h in zip(stimuli["choices"], hyps)]
+        return self.hypotheses
 
     def detect_periphery(self, stimuli):
-        """Peripheral vision on the episode's first cycle: the whole-scene node (to the CSM) and the look boxes (dorsal)."""
-        if stimuli.get("done") or self.look_targets:
+        """The whole-scene periphery node, on the episode's first cycle, else ``None``."""
+        if stimuli.get("done") or self.periphery is not None:
             return None
-        self.look_targets = self._targets(stimuli["periphery"], child_boxes(FULL_VIEW, self.grid),
-                                          FULL_VIEW, "periphery")
         emb = self.embedder.embed_image(stimuli["periphery"])
-        return PeripheryNode("periphery", 1.0, features=emb, base_activation=1.0)
+        self.periphery = PeripheryNode("periphery", 1.0, features=emb, base_activation=1.0)
+        return self.periphery
 
     def detect_fovea(self, stimuli):
         """A :class:`FixationNode` whenever the eye moves, else ``None``.
 
         Returning to an earlier location counts as a change: looking again gives
-        a fresh fixation. It also advances :attr:`cycle` and recomputes the zoom
-        targets: overlapping half-size boxes within the new bounds.
+        a fresh fixation. It also advances :attr:`cycle`.
         """
         if stimuli.get("done"):
             return None
@@ -175,7 +190,30 @@ class ActivePerception:
         if box == self.bounds:
             return None
         self.bounds = box
-        kids = [b for b in child_boxes(box, self.grid) if (b[2] - b[0]) >= self.min_box - 1e-9]
-        self.zoom_targets = self._targets(stimuli["fovea"], kids, box, "fovea")
         emb = self.embedder.embed_image(stimuli["fovea"])
         return FixationNode(f"fixation@{_fmt(box)}", 1.0, features=emb, box=box, cycle=self.cycle)
+
+    # -- dorsal feature detectors ----------------------------------------------------
+    def detect_look_targets(self, stimuli):
+        """Look targets: half-size boxes of the scene, previewed from the periphery (computed once per episode)."""
+        if stimuli.get("done"):
+            return None
+        if not self.look_targets:
+            self.look_targets = self._targets(stimuli["periphery"], child_boxes(FULL_VIEW, self.grid),
+                                              FULL_VIEW, "periphery")
+        return self.look_targets
+
+    def detect_zoom_targets(self, stimuli):
+        """Zoom targets: half-size boxes within the fovea's bounds, previewed from the fovea.
+
+        Recomputed whenever the bounds change; empty once the boxes would be
+        narrower than ``min_box``.
+        """
+        if stimuli.get("done"):
+            return None
+        box = tuple(stimuli["bounds"])
+        if box != self.zoom_bounds:
+            self.zoom_bounds = box
+            kids = [b for b in child_boxes(box, self.grid) if (b[2] - b[0]) >= self.min_box - 1e-9]
+            self.zoom_targets = self._targets(stimuli["fovea"], kids, box, "fovea")
+        return self.zoom_targets

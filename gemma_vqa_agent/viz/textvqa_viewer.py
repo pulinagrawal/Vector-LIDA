@@ -14,11 +14,11 @@ mode, so only the samples you look at are downloaded. Each frame shows:
 
 Usage, from the repository root::
 
-    python -m gemma_vqa_agent.textvqa_viewer                         # validation, from sample 0
-    python -m gemma_vqa_agent.textvqa_viewer --split train --start 500
-    python -m gemma_vqa_agent.textvqa_viewer --grep "brand"          # only questions containing "brand"
-    python -m gemma_vqa_agent.textvqa_viewer --grid 12               # 12 thumbnails per page
-    python -m gemma_vqa_agent.textvqa_viewer -n 20 --save-dir out/ --no-show   # PNG per sample
+    python -m gemma_vqa_agent.viz.textvqa_viewer                         # validation, from sample 0
+    python -m gemma_vqa_agent.viz.textvqa_viewer --split train --start 500
+    python -m gemma_vqa_agent.viz.textvqa_viewer --grep "brand"          # only questions containing "brand"
+    python -m gemma_vqa_agent.viz.textvqa_viewer --grid 12               # 12 thumbnails per page
+    python -m gemma_vqa_agent.viz.textvqa_viewer -n 20 --save-dir out/ --no-show   # PNG per sample
 
 Keys (interactive window):
 

@@ -13,9 +13,9 @@ Every dataset is a function registered under a name with :func:`register`::
 * ``opts`` holds the parsed command-line options, including those the dataset
   added with :func:`add_dataset_args`.
 
-The agent is multiple-choice. Each :class:`~gemma_vqa_agent.environment.VQASample`
+The agent is multiple-choice. Each :class:`~gemma_vqa_agent.core.environment.VQASample`
 needs ``choices`` that contain ``answer``. Two optional ``meta`` keys are used
-by :mod:`gemma_vqa_agent.evaluate`:
+by :mod:`gemma_vqa_agent.eval.evaluate`:
 
 * ``meta["qtype"]``: the question category for per-type accuracy;
 * ``meta["answers"]``: all human answers, for the soft VQA accuracy
@@ -25,10 +25,10 @@ Built-in datasets:
 
 ``synthetic``
     Procedurally generated coloured-shape scenes
-    (:func:`~gemma_vqa_agent.environment.synthetic_samples`).
+    (:func:`~gemma_vqa_agent.core.environment.synthetic_samples`).
 ``json``
     Your own images, in the format of
-    :func:`~gemma_vqa_agent.environment.load_json_samples` (``--data`` and,
+    :func:`~gemma_vqa_agent.core.environment.load_json_samples` (``--data`` and,
     optionally, ``--test-data``).
 ``textvqa``
     TextVQA (questions that need reading text in the image), from the Hugging
@@ -46,13 +46,43 @@ from pathlib import Path
 
 from PIL import Image
 
-from gemma_vqa_agent.environment import VQASample, load_json_samples, synthetic_samples
+from gemma_vqa_agent.core.environment import VQASample
+from gemma_vqa_agent.data.synthetic import synthetic_samples
 
 Loader = Callable[[str, int, int, argparse.Namespace], list[VQASample]]
 DATASETS: dict[str, Loader] = {}
 
 #: Test scenes of the synthetic dataset use ``seed + TEST_SEED_OFFSET``, so they never overlap training scenes.
 TEST_SEED_OFFSET = 10_000
+
+
+def load_json_samples(path: str | Path) -> list[VQASample]:
+    """Load samples from a JSON file.
+
+    Expected format::
+
+        [{"image": "img/cat.jpg", "question": "What animal is this?",
+          "choices": ["cat", "dog"], "answer": "cat"}, ...]
+
+    ``answer`` is optional. Relative image paths are resolved against the
+    JSON file's directory.
+
+    Args:
+        path: Path to the JSON file.
+
+    Returns:
+        The loaded samples, images converted to RGB.
+    """
+    path = Path(path)
+    rows = json.loads(path.read_text())
+    samples = []
+    for row in rows:
+        img_path = Path(row["image"])
+        if not img_path.is_absolute():
+            img_path = path.parent / img_path
+        samples.append(VQASample(Image.open(img_path).convert("RGB"), row["question"],
+                                 list(row["choices"]), row.get("answer")))
+    return samples
 
 
 def register(name: str) -> Callable[[Loader], Loader]:

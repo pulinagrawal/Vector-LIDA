@@ -3,7 +3,7 @@
 No LIDA agent, no eye movements, no learning: for each question, embed the
 whole image once and answer with the choice whose hypothesis text is most
 similar to it. The hypothesis texts are exactly the agent's
-(:data:`~gemma_vqa_agent.perception.DEFAULT_HYPOTHESIS_TEMPLATE`, ``kind="query"``),
+(:data:`~gemma_vqa_agent.core.perception.DEFAULT_HYPOTHESIS_TEMPLATE`, ``kind="query"``),
 so the only difference from the agent is *how the image is looked at*.
 
 Three whole-image views are scored:
@@ -14,15 +14,15 @@ Three whole-image views are scored:
   fixation on the entire scene would see;
 * ``native``: the image at its native resolution (512).
 
-The test scenes are the ones :mod:`gemma_vqa_agent.evaluate` uses
+The test scenes are the ones :mod:`gemma_vqa_agent.eval.evaluate` uses
 (``synthetic_samples(test, seed=seed + 10_000)``). Scene generation is
 sequential, so the first 30 scenes of a seed are also those of
 ``agent.py --test 30`` with the same seed.
 
 Usage, from the repository root::
 
-    python -m gemma_vqa_agent.baseline                       # ollama, seeds 0 1 2, 100 scenes each
-    python -m gemma_vqa_agent.baseline --embedder toy --seeds 0
+    python -m gemma_vqa_agent.eval.baseline_synthetic                       # ollama, seeds 0 1 2, 100 scenes each
+    python -m gemma_vqa_agent.eval.baseline_synthetic --embedder toy --seeds 0
 """
 from __future__ import annotations
 
@@ -37,11 +37,13 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from gemma_vqa_agent.environment import FULL_VIEW, crop_box, synthetic_samples  # noqa: E402
-from gemma_vqa_agent.evaluate import TEST_SEED_OFFSET, make_agent_embedder, question_type  # noqa: E402
-from gemma_vqa_agent.perception import DEFAULT_HYPOTHESIS_TEMPLATE  # noqa: E402
+from gemma_vqa_agent.core.environment import FULL_VIEW, crop_box  # noqa: E402
+from gemma_vqa_agent.data.sources import TEST_SEED_OFFSET  # noqa: E402
+from gemma_vqa_agent.data.synthetic import synthetic_samples  # noqa: E402
+from gemma_vqa_agent.eval.metrics import make_agent_embedder, question_type  # noqa: E402
+from gemma_vqa_agent.core.perception import DEFAULT_HYPOTHESIS_TEMPLATE  # noqa: E402
 
 VIEWS = ("periphery", "fovea_res", "native")
 

@@ -24,7 +24,7 @@ Implementations:
 
 ``ToyEmbedder``
     A tiny deterministic stand-in that "understands" the synthetic
-    coloured-shapes scenes from :func:`gemma_vqa_agent.environment.synthetic_samples`.
+    coloured-shapes scenes from :func:`gemma_vqa_agent.data.synthetic.synthetic_samples`.
     It exists so the cognitive machinery can be tested offline, without
     downloading or running a 740M-parameter model. It is not a model of vision.
 
@@ -437,7 +437,7 @@ class ToyEmbedder(Embedder):
 #: Default cache directory, ``.cache/embeddings`` at the repository root (git-ignored);
 #: override with the ``GEMMA_VQA_CACHE`` environment variable.
 DEFAULT_CACHE_DIR = Path(os.environ.get("GEMMA_VQA_CACHE",
-                                        Path(__file__).resolve().parents[1] / ".cache" / "embeddings"))
+                                        Path(__file__).resolve().parents[2] / ".cache" / "embeddings"))
 
 
 class CachedEmbedder(Embedder):

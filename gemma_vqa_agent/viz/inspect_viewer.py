@@ -1,7 +1,7 @@
 """Inspect chosen questions side by side: the LIDA agent, cycle by cycle, and the zero-shot baseline.
 
-A generic version of :mod:`gemma_vqa_agent.debug_viewer` for any dataset in
-:mod:`gemma_vqa_agent.data_sources` and any hand-picked set of questions.
+A generic version of :mod:`gemma_vqa_agent.viz.debug_viewer` for any dataset in
+:mod:`gemma_vqa_agent.data.sources` and any hand-picked set of questions.
 
 1. **Select** test questions: by index (``--indices``), or from a CSV with an
    ``index`` column, such as ``episodes.csv`` from ``evaluate.py``,
@@ -14,7 +14,7 @@ A generic version of :mod:`gemma_vqa_agent.debug_viewer` for any dataset in
    ``--outcome`` keeps only e.g. the questions that only the agent got right.
 3. **Execute each question in the window**: opening a question builds another
    fresh agent and runs it one real cognitive cycle per key press, through
-   :class:`~gemma_vqa_agent.debug_viewer.DebugSession` (the same probe and panels as
+   :class:`~gemma_vqa_agent.viz.debug_viewer.DebugSession` (the same probe and panels as
    ``debug_viewer``). Cycles already executed are kept, so you can step back.
 
 Every frame adds a **comparison panel**: for each choice, the cosine similarity
@@ -31,16 +31,16 @@ answer recorded in that evaluation run.
 Usage, from the repository root::
 
     # TextVQA not_in_ocr questions that only the agent got right (paired baseline CSV)
-    python -m gemma_vqa_agent.inspect_viewer --dataset textvqa \\
+    python -m gemma_vqa_agent.viz.inspect_viewer --dataset textvqa \\
         --questions results/baseline_textvqa_20261204_140105/episodes.csv \\
         --where view=fovea_res --where qtype=not_in_ocr --where agent_correct=True --where correct=False \\
         --agent-results results/eval_textvqa_mixed
 
     # specific questions, keep only those the 384 px baseline wins
-    python -m gemma_vqa_agent.inspect_viewer --dataset textvqa --indices 3 4 7 20 33 --outcome baseline-only
+    python -m gemma_vqa_agent.viz.inspect_viewer --dataset textvqa --indices 3 4 7 20 33 --outcome baseline-only
 
     # synthetic scenes with the toy embedder; PNG of every cycle, no window
-    python -m gemma_vqa_agent.inspect_viewer --embedder toy --test 10 --save-frames out/ --no-show
+    python -m gemma_vqa_agent.viz.inspect_viewer --embedder toy --test 10 --save-frames out/ --no-show
 
 Keys (interactive window):
 
@@ -66,16 +66,16 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from gemma_vqa_agent.agent import VQAConfig, VQALidaAgent  # noqa: E402
-from gemma_vqa_agent.data_sources import add_dataset_args, load_samples  # noqa: E402
-from gemma_vqa_agent.debug_viewer import DebugSession, Viewer, describe  # noqa: E402
-from gemma_vqa_agent.environment import VQAEnvironment  # noqa: E402
-from gemma_vqa_agent.evaluate import make_agent_embedder, sample_qtype  # noqa: E402
-from gemma_vqa_agent.perception import DEFAULT_HYPOTHESIS_TEMPLATE  # noqa: E402
-from gemma_vqa_agent.textvqa_baseline import VIEWS  # noqa: E402
-from gemma_vqa_agent.textvqa_baseline import run as zero_shot  # noqa: E402
+from gemma_vqa_agent.core.agent import VQAConfig, VQALidaAgent  # noqa: E402
+from gemma_vqa_agent.data.sources import add_dataset_args, load_samples  # noqa: E402
+from gemma_vqa_agent.viz.debug_viewer import DebugSession, Viewer, describe  # noqa: E402
+from gemma_vqa_agent.core.environment import VQAEnvironment  # noqa: E402
+from gemma_vqa_agent.eval.metrics import make_agent_embedder, sample_qtype  # noqa: E402
+from gemma_vqa_agent.core.perception import DEFAULT_HYPOTHESIS_TEMPLATE  # noqa: E402
+from gemma_vqa_agent.eval.baseline_textvqa import VIEWS  # noqa: E402
+from gemma_vqa_agent.eval.baseline_textvqa import run as zero_shot  # noqa: E402
 
 VIEW_LABELS = {"periphery": "96px", "fovea_res": "384px", "native": "native", "text_only": "text"}
 OUTCOMES = ("both", "agent-only", "baseline-only", "neither")
@@ -120,8 +120,7 @@ def select_indices(args) -> list[int]:
 
 def make_config(args) -> VQAConfig:
     return VQAConfig(seed=args.seed, refractory_cycles=args.refractory, deliberation_level=args.deliberation,
-                     support_gain=args.gain, max_cycles_per_episode=args.max_cycles,
-                     deterministic=args.deterministic)
+                     support_gain=args.gain, max_cycles_per_episode=args.max_cycles)
 
 
 def fresh_agent(embedder, args) -> VQALidaAgent:
@@ -405,8 +404,6 @@ def main(argv=None):
     g.add_argument("--ollama-model", default="embeddinggemma-2:740m")
     g.add_argument("--toy-acuity", type=float, default=0.02)
     g.add_argument("--no-cache", dest="cache", action="store_false")
-    g.add_argument("--no-deterministic", dest="deterministic", action="store_false",
-                   help="stock (address-ordered) CSM; default matches evaluate.py")
     g.add_argument("--refractory", type=int, default=VQAConfig.refractory_cycles)
     g.add_argument("--deliberation", type=float, default=VQAConfig.deliberation_level)
     g.add_argument("--gain", type=float, default=VQAConfig.support_gain)

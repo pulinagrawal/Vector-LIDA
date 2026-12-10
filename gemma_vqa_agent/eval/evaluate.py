@@ -1,4 +1,4 @@
-"""Performance evaluation of :class:`~gemma_vqa_agent.agent.VQALidaAgent`.
+"""Performance evaluation of :class:`~gemma_vqa_agent.core.agent.VQALidaAgent`.
 
 For each seed, a fresh agent is trained in chunks and, after each chunk
 (the *checkpoints*), it is evaluated with procedural memory frozen on the same
@@ -29,7 +29,7 @@ Outputs (in ``--out``): ``summary.json`` (config + aggregated metrics),
 ``episodes.csv`` (one row per test episode), ``checkpoints.csv`` (one row per
 seed × checkpoint) and, if matplotlib is installed, ``learning_curve.png``.
 
-Datasets (``--dataset``, see :mod:`gemma_vqa_agent.data_sources` to add one):
+Datasets (``--dataset``, see :mod:`gemma_vqa_agent.data.sources` to add one):
 ``synthetic`` (default), ``textvqa`` (multiple-choice TextVQA, downloaded on
 first use) and ``json`` (your own images). Datasets may set ``meta["qtype"]``
 (per-type accuracy columns) and ``meta["answers"]`` (adds ``vqa_accuracy``, the
@@ -38,12 +38,12 @@ can't provide (e.g. target hits without ``meta["target"]``) are left out.
 
 Usage, from the repository root::
 
-    python -m gemma_vqa_agent.evaluate                                    # synthetic, toy embedder
-    python -m gemma_vqa_agent.evaluate --seeds 0 1 2 3 4 --train 100 --checkpoints 0 25 50 100
-    python -m gemma_vqa_agent.evaluate --embedder ollama --seeds 0 1 2
-    python -m gemma_vqa_agent.evaluate --dataset textvqa --embedder ollama --train 50 --test 100
-    python -m gemma_vqa_agent.evaluate --dataset textvqa --embedder ollama --distractors ocr --n-choices 4
-    python -m gemma_vqa_agent.evaluate --dataset json --data my_vqa.json --test 20
+    python -m gemma_vqa_agent.eval.evaluate                                    # synthetic, toy embedder
+    python -m gemma_vqa_agent.eval.evaluate --seeds 0 1 2 3 4 --train 100 --checkpoints 0 25 50 100
+    python -m gemma_vqa_agent.eval.evaluate --embedder ollama --seeds 0 1 2
+    python -m gemma_vqa_agent.eval.evaluate --dataset textvqa --embedder ollama --train 50 --test 100
+    python -m gemma_vqa_agent.eval.evaluate --dataset textvqa --embedder ollama --distractors ocr --n-choices 4
+    python -m gemma_vqa_agent.eval.evaluate --dataset json --data my_vqa.json --test 20
 """
 from __future__ import annotations
 
@@ -58,54 +58,14 @@ from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from gemma_vqa_agent.agent import VQAConfig, VQALidaAgent
-from gemma_vqa_agent.data_sources import (TEST_SEED_OFFSET, _synthetic_qtype, add_dataset_args,  # noqa: F401
+from gemma_vqa_agent.core.agent import VQAConfig, VQALidaAgent
+from gemma_vqa_agent.data.sources import (TEST_SEED_OFFSET, _synthetic_qtype, add_dataset_args,  # noqa: F401
                                           load_samples)
-from gemma_vqa_agent.embedders import make_embedder
-from gemma_vqa_agent.environment import VQAEnvironment
-
-
-def contains(box, point) -> bool:
-    """Whether normalised ``box`` = ``(x0, y0, x1, y1)`` contains ``point`` = ``(x, y)``."""
-    return box[0] <= point[0] <= box[2] and box[1] <= point[1] <= box[3]
-
-
-def target_fixations(bounds_seq, sample) -> dict:
-    """Target-hit metrics for one episode from the fovea bounds of each of its cycles.
-
-    A fixation is "on target" if its bounds contain the target object's centre.
-    Objects are small (radius ≤ 24 px of 512), so even the deepest zoom box
-    (1/8 of the image, 64 px) mostly contains the whole object when it contains
-    its centre.
-    """
-    target = sample.meta.get("target") if sample.meta else None
-    if not target or not bounds_seq:
-        return {"target_seen": None, "target_in_start": None, "target_final": None, "target_box": None}
-    on = [b for b in bounds_seq if contains(b, target["center"])]
-    return {"target_seen": bool(on), "target_in_start": contains(bounds_seq[0], target["center"]),
-            "target_final": contains(bounds_seq[-1], target["center"]),
-            "target_box": round(min(b[2] - b[0] for b in on), 4) if on else None}
-
-
-def question_type(question: str) -> str:
-    """``"color"``, ``"shape"`` or ``"other"`` for a synthetic question."""
-    return _synthetic_qtype(question)
-
-
-def sample_qtype(sample) -> str:
-    """The sample's question category: ``meta["qtype"]`` if the dataset set one."""
-    return (sample.meta or {}).get("qtype") or question_type(sample.question)
-
-
-def vqa_score(answer: str, sample) -> float | None:
-    """Soft VQA accuracy ``min(#humans who gave answer / 3, 1)``, if the sample has human answers."""
-    human = (sample.meta or {}).get("answers")
-    if not human:
-        return None
-    a = " ".join(answer.strip().lower().split())
-    return min(sum(" ".join(h.strip().lower().split()) == a for h in human) / 3, 1.0)
+from gemma_vqa_agent.core.environment import VQAEnvironment
+from gemma_vqa_agent.eval.metrics import (contains, make_agent_embedder, question_type,  # noqa: F401
+                                          sample_qtype, target_fixations, vqa_score)
 
 
 class StepRecorder:
@@ -131,12 +91,6 @@ class StepRecorder:
 
     def reset(self):
         self.episodes.clear()
-
-
-def make_agent_embedder(args):
-    if args.embedder == "ollama":
-        return make_embedder("ollama", model=args.ollama_model, cache=args.cache)
-    return make_embedder("toy", min_blob_fraction=args.toy_acuity)
 
 
 def evaluate(agent: VQALidaAgent, recorder: StepRecorder, test_samples, seed: int, checkpoint: int):
@@ -198,7 +152,7 @@ def evaluate(agent: VQALidaAgent, recorder: StepRecorder, test_samples, seed: in
 
 def run_seed(args, embedder, seed: int):
     """Train one fresh agent in chunks, evaluating at every checkpoint."""
-    agent = VQALidaAgent(embedder, VQAConfig(seed=seed, deterministic=args.deterministic,
+    agent = VQALidaAgent(embedder, VQAConfig(seed=seed,
                                              max_cycles_per_episode=args.max_cycles))
     recorder = StepRecorder(agent)
     train_samples = load_samples(args.dataset, "train", args.train, seed, args)
@@ -346,8 +300,6 @@ def main(argv=None):
     ap.add_argument("--toy-acuity", type=float, default=0.02)
     ap.add_argument("--no-cache", dest="cache", action="store_false",
                     help="don't use the on-disk embedding cache (on by default for ollama)")
-    ap.add_argument("--no-deterministic", dest="deterministic", action="store_false",
-                    help="use the stock (address-ordered) CSM; runs are then not exactly reproducible")
     ap.add_argument("--out", type=Path, default=None,
                     help="output directory (default: results/eval_<dataset>_<timestamp>)")
     args = ap.parse_args(argv)

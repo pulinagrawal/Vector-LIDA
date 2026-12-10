@@ -1,6 +1,6 @@
 """Step through the VQA agent's cognitive cycles with rendered vision.
 
-Runs a :class:`~gemma_vqa_agent.agent.VQALidaAgent` on ``--episodes`` synthetic
+Runs a :class:`~gemma_vqa_agent.core.agent.VQALidaAgent` on ``--episodes`` synthetic
 questions one cognitive cycle at a time.
 Each frame shows:
 
@@ -22,8 +22,8 @@ what the agent does.
 
 Usage, from the repository root::
 
-    python -m gemma_vqa_agent.debug_viewer --episodes 10
-    python -m gemma_vqa_agent.debug_viewer --save-frames out/ --no-show   # PNG per cycle
+    python -m gemma_vqa_agent.viz.debug_viewer --episodes 10
+    python -m gemma_vqa_agent.viz.debug_viewer --save-frames out/ --no-show   # PNG per cycle
 
 Keys (interactive window):
 
@@ -38,7 +38,7 @@ q           quit
 
 For scripted debugging, use :class:`DebugSession` directly::
 
-    from gemma_vqa_agent.debug_viewer import DebugSession
+    from gemma_vqa_agent.viz.debug_viewer import DebugSession
     session = DebugSession.build()
     rec = session.step()          # one cycle; rec is a plain dict
     rec["selection"], rec["effect"], session.agent.csm.get_all_nodes()
@@ -56,16 +56,17 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from lidapy.internal_actions import is_internal  # noqa: E402
 from lidapy.ps import Behavior  # noqa: E402
 
-from gemma_vqa_agent.actions import latest_fixation  # noqa: E402
-from gemma_vqa_agent.agent import VQAConfig, VQALidaAgent  # noqa: E402
-from gemma_vqa_agent.embedders import make_embedder  # noqa: E402
-from gemma_vqa_agent.environment import FULL_VIEW, VQAEnvironment, synthetic_samples  # noqa: E402
-from gemma_vqa_agent.nodes import (AnswerNode, FixationNode, HypothesisNode, PeripheryNode,  # noqa: E402
+from gemma_vqa_agent.core.actions import latest_fixation  # noqa: E402
+from gemma_vqa_agent.core.agent import VQAConfig, VQALidaAgent  # noqa: E402
+from gemma_vqa_agent.core.embedders import make_embedder  # noqa: E402
+from gemma_vqa_agent.core.environment import FULL_VIEW, VQAEnvironment  # noqa: E402
+from gemma_vqa_agent.data.synthetic import synthetic_samples  # noqa: E402
+from gemma_vqa_agent.core.nodes import (AnswerNode, FixationNode, HypothesisNode, PeripheryNode,  # noqa: E402
                                    QuestionNode, RegionNode)
 
 
@@ -213,7 +214,7 @@ class CycleProbe:
             source = "fovea" if kind == "zoom" else "periphery"
             cls = QuestionNode if action.name.endswith(":question") else HypothesisNode
             cues = [n.features for n in broadcast if isinstance(n, cls)]
-            targets = [r for r in agent.perception.dorsal_update() if r.source == source]
+            targets = [r for r in agent.sensory_system.dorsal_update if r.source == source]
             ranked = sorted(((max(float(c @ r.features) for c in cues), r.box) for r in targets),
                             key=lambda x: -x[0]) if cues else []
             top = ranked[0][0] if ranked else None
@@ -303,7 +304,7 @@ class DebugSession:
             bounds=bounds, past_bounds=list(self.past_bounds), image=sample_before.image.convert("RGB"),
             fovea=stimuli["fovea"], periphery=stimuli["periphery"], commands=commands,
             answers_after=answers(csm_nodes), timeout=self.agent._timed_out,
-            targets=[(r.source, r.box, float(r.activation)) for r in self.agent.perception.dorsal_update()],
+            targets=[(r.source, r.box, float(r.activation)) for r in self.agent.sensory_system.dorsal_update],
             conscious=[label(g) for g in self.agent.conscious.fixations()],
             previous_outcome=self.last_outcome)
         if commands and commands.get("answer") is not None:
@@ -619,8 +620,6 @@ def main(argv=None):
     ap.add_argument("--deliberation", type=float, default=VQAConfig.deliberation_level)
     ap.add_argument("--gain", type=float, default=VQAConfig.support_gain)
     ap.add_argument("--max-cycles", type=int, default=VQAConfig.max_cycles_per_episode)
-    ap.add_argument("--deterministic", action="store_true",
-                    help="insertion-ordered CSM: the same seed reproduces a session exactly")
     ap.add_argument("--no-regions", action="store_true", help="start with the zoom/look targets overlay hidden")
     ap.add_argument("--auto", type=float, default=None, help="advance automatically every N seconds")
     ap.add_argument("--save-frames", default=None, help="also write a PNG per cycle into this directory")
@@ -634,7 +633,7 @@ def main(argv=None):
 
     cfg = VQAConfig(seed=args.seed, refractory_cycles=args.refractory,
                     deliberation_level=args.deliberation, support_gain=args.gain,
-                    max_cycles_per_episode=args.max_cycles, deterministic=args.deterministic)
+                    max_cycles_per_episode=args.max_cycles)
     session = DebugSession.build(episodes=args.episodes, seed=args.seed,
                                  embedder=args.embedder, acuity=args.toy_acuity, config=cfg)
     viewer = Viewer(session, show_regions=not args.no_regions, save_dir=args.save_frames)

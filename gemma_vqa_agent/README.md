@@ -26,14 +26,28 @@ text and images. The agent only ever compares embeddings.
 
 ```
 gemma_vqa_agent/
-├── agent.py         VQALidaAgent (cognitive cycle, train/evaluate loop), VQAConfig, CLI
-├── debug_viewer.py  step through a trained agent cycle by cycle, with rendered vision
-├── actions.py       zoom:* / look:* motor plans, support:* internal actions, report reflex
-├── perception.py    ActivePerception: feature detectors (ventral) and zoom/look targets (dorsal)
-├── environment.py   VQAEnvironment (periphery / fovea / saccade / answer), synthetic + JSON data
-├── embedders.py     Embedder interface (+ embed_composite), OllamaEmbedder, ToyEmbedder
-├── nodes.py         Node types: question, hypothesis, periphery, fixation, region, answer
-└── tests/           offline tests (toy embedder) + optional real-model test
+├── core/                  the LIDA agent itself (no CLIs, no plotting)
+│   ├── agent.py           VQALidaAgent (cognitive cycle), VQAConfig
+│   ├── actions.py         zoom:* / look:* motor plans, support:* internal actions, report reflex
+│   ├── perception.py      ActivePerception: feature detectors (ventral) and zoom/look targets (dorsal)
+│   ├── environment.py     VQAEnvironment (periphery / fovea / saccade / answer), crop_box, FULL_VIEW
+│   ├── embedders.py       Embedder interface (+ embed_composite), OllamaEmbedder, ToyEmbedder
+│   └── nodes.py           Node types: question, hypothesis, periphery, fixation, region, answer
+├── data/
+│   ├── synthetic.py       procedurally generated coloured-shape scenes
+│   └── sources.py         dataset registry (--dataset synthetic|textvqa|json), JSON loader
+├── eval/
+│   ├── metrics.py         shared scoring: vqa_score, question types, target hits, make_agent_embedder
+│   ├── run_agent.py       quick CLI: one agent on held-out synthetic scenes
+│   ├── evaluate.py        multi-seed evaluation with learning curves
+│   ├── baseline_synthetic.py  zero-shot whole-image baseline, synthetic scenes
+│   └── baseline_textvqa.py    zero-shot baseline on TextVQA, paired with an agent run
+├── viz/
+│   ├── debug_viewer.py    step through the agent cycle by cycle, with rendered vision
+│   ├── inspect_viewer.py  chosen questions side by side: agent vs zero-shot baseline
+│   └── textvqa_viewer.py  browse TextVQA samples
+├── docs/csr-lida-26/      paper (LaTeX)
+└── tests/                 offline tests (toy embedder) + optional real-model test
 lidapy/internal_actions.py      InternalAction: an action that operates on the CSM
 lidapy/procedural_learning.py   LearningProceduralMemory: context-specific schemes, streams, reflexes
 lidapy/associative_memory.py    generic (context, stimulus[, last_action]) -> content PAM memory
@@ -79,7 +93,7 @@ are refractory after a win:
   perceptual ones. Early in an episode that takes strong support. As percepts fade, a weaker answer
   is enough, so urgency grows over time.
 
-### Actions (`actions.py`)
+### Actions (`core/actions.py`)
 
 Every action is cue-directed and content-agnostic. Procedural memory picks *the operation and the
 cue*; embedding similarity decides *where the eye lands* or *which hypothesis gets support*.
@@ -182,23 +196,23 @@ pip install pillow numpy tqdm randomname pytest
 
 ```bash
 # offline, toy embedder
-python -m gemma_vqa_agent.agent --embedder toy --test 60 -v
+python -m gemma_vqa_agent.eval.run_agent --embedder toy --test 60 -v
 
 # EmbeddingGemma 2 served by Ollama (quantised, runs in Ollama's process)
 ollama pull embeddinggemma-2:740m     # once; the server must be running
-python -m gemma_vqa_agent.agent --embedder ollama --test 30 --deterministic
+python -m gemma_vqa_agent.eval.run_agent --embedder ollama --test 30
 ```
 
-Main options: `--test M`, `--seed`, `--deterministic` (insertion-ordered
-CSM, so the same seed reproduces a run exactly; also in the debug viewer), `--toy-acuity` (the toy can't see blobs below this fraction of the view,
+Main options: `--test M`, `--seed` (the CSM keeps insertion order, so the same seed
+reproduces a run exactly), `--toy-acuity` (the toy can't see blobs below this fraction of the view,
 so small objects need zooming), `--ollama-model`, `-v` (per-question action sequences).
 
 Python API:
 
 ```python
-from gemma_vqa_agent.agent import VQAConfig, VQALidaAgent
-from gemma_vqa_agent.embedders import make_embedder
-from gemma_vqa_agent.environment import VQAEnvironment, synthetic_samples
+from gemma_vqa_agent.core.agent import VQAConfig, VQALidaAgent
+from gemma_vqa_agent.core.embedders import make_embedder
+from gemma_vqa_agent.core.environment import VQAEnvironment, synthetic_samples
 
 agent = VQALidaAgent(make_embedder("toy", min_blob_fraction=0.02), VQAConfig())
 env = VQAEnvironment(synthetic_samples(60, seed=1))
@@ -209,8 +223,8 @@ print(env.accuracy())
 ## Debugging: step through the agent
 
 ```bash
-python -m gemma_vqa_agent.debug_viewer --episodes 10     # interactive window
-python -m gemma_vqa_agent.debug_viewer --save-frames out/ --no-show   # PNG per cycle
+python -m gemma_vqa_agent.viz.debug_viewer --episodes 10     # interactive window
+python -m gemma_vqa_agent.viz.debug_viewer --save-frames out/ --no-show   # PNG per cycle
 ```
 
 The window shows the scene with the peripheral field, the foveal window, earlier fixations, the
@@ -268,7 +282,7 @@ command, timeouts being punished, and the training loop. The generic tests in
   even if it is right, so "never commit" is not learned.
 - **Deferred:** an EmbeddingGemma 2 interleaved multi-image `embed_composite`, `inhibit`/`compose`
   internal actions, a salience codelet, PAM perceptual learning, saving/loading procedural memory.
-- **`lidapy.agent` import.** `environment.py` subclasses `lidapy.agent.Environment` when it can be
+- **`lidapy.agent` import.** `core/environment.py` subclasses `lidapy.agent.Environment` when it can be
   imported; otherwise it falls back to an identical local base class.
 - **Toy embedder caveats.** Shapes clipped by a crop border can be misclassified, and same-coloured
   objects merge into one blob.

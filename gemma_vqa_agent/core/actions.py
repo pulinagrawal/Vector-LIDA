@@ -60,7 +60,7 @@ dorsal targets.
 
 Zoom and look targets are not chosen from any memory of the episode. They come
 from the **dorsal update**, this cycle's sensory targets
-(:meth:`~gemma_vqa_agent.perception.ActivePerception.dorsal_update`): zoom
+(the eye sensor's dorsal detectors, stored in the sensory system's ``dorsal_update``): zoom
 targets are previews from the high-resolution fovea, look targets previews from
 the low-resolution periphery. Nothing prevents revisiting a place.
 
@@ -79,10 +79,10 @@ from lidapy.actuators import MotorPlan
 from lidapy.internal_actions import InternalAction
 from lidapy.ps import SchemeUnit
 
-from gemma_vqa_agent.embedders import Embedder, l2_normalize
-from gemma_vqa_agent.nodes import (AnswerNode, FixationNode, HypothesisNode, PeripheryNode,
+from gemma_vqa_agent.core.embedders import Embedder, l2_normalize
+from gemma_vqa_agent.core.nodes import (AnswerNode, FixationNode, HypothesisNode, PeripheryNode,
                                    QuestionNode, RegionNode)
-from gemma_vqa_agent.perception import ActivePerception
+from gemma_vqa_agent.core.perception import ActivePerception
 
 
 def _of(nodes, cls):

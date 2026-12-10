@@ -2,9 +2,9 @@
 
 No LIDA agent, no eye movements, no learning. For each question, embed the
 whole image once and answer with the choice whose hypothesis text
-(:data:`~gemma_vqa_agent.perception.DEFAULT_HYPOTHESIS_TEMPLATE`, ``kind="query"``,
+(:data:`~gemma_vqa_agent.core.perception.DEFAULT_HYPOTHESIS_TEMPLATE`, ``kind="query"``,
 exactly the agent's) is most similar to it. Then compare, question by
-question, with an agent run's ``episodes.csv`` from :mod:`gemma_vqa_agent.evaluate`.
+question, with an agent run's ``episodes.csv`` from :mod:`gemma_vqa_agent.eval.evaluate`.
 
 Views scored:
 
@@ -27,8 +27,8 @@ samples before anything is scored.
 
 Usage, from the repository root::
 
-    python -m gemma_vqa_agent.textvqa_baseline                                   # vs results/eval_textvqa_mixed
-    python -m gemma_vqa_agent.textvqa_baseline --agent-results results/eval_textvqa_ocr --checkpoint 0
+    python -m gemma_vqa_agent.eval.baseline_textvqa                                   # vs results/eval_textvqa_mixed
+    python -m gemma_vqa_agent.eval.baseline_textvqa --agent-results results/eval_textvqa_ocr --checkpoint 0
 """
 from __future__ import annotations
 
@@ -43,12 +43,12 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from gemma_vqa_agent.data_sources import add_dataset_args, load_samples  # noqa: E402
-from gemma_vqa_agent.environment import FULL_VIEW, crop_box  # noqa: E402
-from gemma_vqa_agent.evaluate import make_agent_embedder, sample_qtype, vqa_score  # noqa: E402
-from gemma_vqa_agent.perception import DEFAULT_HYPOTHESIS_TEMPLATE  # noqa: E402
+from gemma_vqa_agent.data.sources import add_dataset_args, load_samples  # noqa: E402
+from gemma_vqa_agent.core.environment import FULL_VIEW, crop_box  # noqa: E402
+from gemma_vqa_agent.eval.metrics import make_agent_embedder, sample_qtype, vqa_score  # noqa: E402
+from gemma_vqa_agent.core.perception import DEFAULT_HYPOTHESIS_TEMPLATE  # noqa: E402
 
 IMAGE_VIEWS = ("periphery", "fovea_res", "native")
 VIEWS = IMAGE_VIEWS + ("text_only",)
