@@ -224,6 +224,12 @@ class SensoryMotorSystem:
         self.broadcast = list(coalition.get_nodes()) if coalition is not None else []
 
     def run(self, selected_behavior :Behavior=None, dorsal_update=None, winning_coalition=None):
+        """
+        Choose a motor plan and emit this cycle's motor commands.
+
+        Returns:
+            The motor commands for this cycle (also kept for get_motor_commands()).
+        """
         selected_motor_plan = None
         if winning_coalition is not None and selected_behavior is not None:
             selected_motor_plan = selected_behavior.find_action(winning_coalition)
@@ -240,7 +246,8 @@ class SensoryMotorSystem:
         self.current_motor_commands = self.motor_plan_execution.run(self.current_motor_plan, dorsal_update,
                                                                     self.broadcast)
         self.logger.info(f"Executing motor commands: {self.current_motor_commands}")
-    
+        return self.current_motor_commands
+
     def get_motor_commands(self):
         return self.current_motor_commands
 

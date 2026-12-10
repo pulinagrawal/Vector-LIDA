@@ -6,7 +6,7 @@ from lidapy.pam import PerceptualAssociativeMemory
 logger = get_logger(__name__)
 
 class SensoryMemory:
-    def __init__(self, sensors=DEFAULT_SENSORS, feature_detectors=DEFAULT_FEATURE_DETECTORS):
+    def __init__(self, sensors=DEFAULT_SENSORS, feature_detectors=DEFAULT_FEATURE_DETECTORS, dorsal_feature_detectors=None):
         self.logger = get_logger(self.__class__.__name__)
         
         # Initialize sensors
@@ -69,12 +69,13 @@ class SensorySystem:
                  sensory_memory :SensoryMemory=SensoryMemory()): # type: ignore
         self.logger = get_logger(self.__class__.__name__)
         self.sensory_memory = sensory_memory
+        self.dorsal_update = None
         self.pam = pam
         self.logger.debug("Initialized Sensory System")
 
     def process(self, input):
         self.logger.debug("Processing input through sensory system")
-        nodes = self.sensory_memory.process(input)
+        ventral_stream_nodes, dorsal_stream_nodes = self.sensory_memory.process(input)
         if self.pam is not None:
             associated_nodes = self.pam.cue(nodes)
             nodes.extend(associated_nodes)
