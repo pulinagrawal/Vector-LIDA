@@ -208,21 +208,23 @@ def test_internal_actions_send_no_motor_command():
     assert agent.step(VQAEnvironment([BLUE_Q]).execute(None)) is None
 
 
-def test_training_loop_learns_schemes_and_terminates():
-    """Training answers every question within the cap, and the built-in procedural learning adds schemes."""
+def test_run_answers_within_the_cap_and_keeps_procedural_memory_fixed():
+    """Every question is answered within the cycle cap, and the innate schemes neither grow nor decay."""
     agent = VQALidaAgent(ToyEmbedder(min_blob_fraction=0.02))
-    innate = len(agent.procedural_system.pm.schemes)
-    results = agent.run(VQAEnvironment(synthetic_samples(15, seed=3)), learn=True)
+    innate = list(agent.procedural_system.pm.schemes)
+    base = [s.base_activation for s in innate]
+    results = agent.run(VQAEnvironment(synthetic_samples(15, seed=3)))
     cap = agent.config.max_cycles_per_episode
-    assert len(results) == 15 and len(agent.procedural_system.pm.schemes) > innate
+    assert len(results) == 15
     assert all(len([t for t in agent.trace if t["episode"] == r["index"]]) <= cap for r in results)
-    assert len(agent.run(VQAEnvironment(synthetic_samples(5, seed=99)), learn=False)) == 5
+    assert agent.procedural_system.pm.schemes == innate
+    assert [s.base_activation for s in innate] == base
 
 
 def test_timeouts_report_a_fallback_answer():
     """An episode that hits the cycle cap still answers."""
     agent = VQALidaAgent(ToyEmbedder(), VQAConfig(max_cycles_per_episode=1))
-    results = agent.run(VQAEnvironment([BLUE_Q, BLUE_Q]), learn=True)
+    results = agent.run(VQAEnvironment([BLUE_Q, BLUE_Q]))
     assert len(results) == 2 and all(r["answer"] in BLUE_Q.choices for r in results)
     assert len(agent.trace) == 2
 
@@ -249,12 +251,11 @@ def test_cycle_goes_through_the_procedural_pipeline():
 @pytest.mark.skipif(os.environ.get("RUN_OLLAMA") != "1",
                     reason="set RUN_OLLAMA=1 to run with embeddinggemma-2 on a local Ollama server")
 def test_ollama_smoke():
-    """With the real model, a short train + evaluate run completes."""
+    """With the real model, a short run completes."""
     from gemma_vqa_agent.embedders import OllamaEmbedder
 
     agent = VQALidaAgent(OllamaEmbedder())
-    agent.run(VQAEnvironment(synthetic_samples(4, seed=1)), learn=True)
-    assert len(agent.run(VQAEnvironment(synthetic_samples(3, seed=2)), learn=False)) == 3
+    assert len(agent.run(VQAEnvironment(synthetic_samples(3, seed=2)))) == 3
 
 
 def test_support_passes_cue_activation():
@@ -337,7 +338,7 @@ def test_deterministic_runs_repeat_exactly():
     """With ``deterministic=True`` two agents with the same seed produce identical traces."""
     def run():
         agent = VQALidaAgent(ToyEmbedder(min_blob_fraction=0.02), VQAConfig(seed=3, deterministic=True))
-        agent.run(VQAEnvironment(synthetic_samples(6, seed=1)), learn=True)
+        agent.run(VQAEnvironment(synthetic_samples(6, seed=1)))
         return [(t["episode"], t["bounds"], t["action"], t["commands"]) for t in agent.trace]
     first = run()
     for _ in range(3):
@@ -351,7 +352,7 @@ def test_embedding_cache_is_transparent_and_persistent(tmp_path):
 
     def run(embedder):
         agent = VQALidaAgent(embedder, VQAConfig(seed=3, deterministic=True))
-        agent.run(VQAEnvironment(synthetic_samples(4, seed=1)), learn=True)
+        agent.run(VQAEnvironment(synthetic_samples(4, seed=1)))
         return [(t["episode"], t["bounds"], t["action"], t["commands"]) for t in agent.trace]
 
     plain = run(ToyEmbedder(min_blob_fraction=0.02))

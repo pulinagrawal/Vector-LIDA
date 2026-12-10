@@ -1,7 +1,7 @@
-"""LIDA agent for VQA with active perception and learned procedural behaviour.
+"""LIDA agent for VQA with active perception.
 
 The answer is not computed by any dedicated module. It is **built in the CSM by
-internal actions** that procedural memory learns to select, and it is
+internal actions** that procedural memory selects, and it is
 **reported once it becomes conscious**.
 
 Cognitive cycle (one per environment step):
@@ -38,14 +38,13 @@ Cognitive cycle (one per environment step):
    CSM, and no motor command is sent that cycle. A motor plan's behavior goes to
    the sensory motor system (:meth:`lidapy.sms.SensoryMotorSystem.run`), which
    emits ``{"eye": box}`` or ``{"answer": ...}`` to the environment.
-5. **Learning:** lidapy's built-in procedural learning (in
-   :mod:`lidapy.ps`) runs every cycle while learning is on.
+
+Procedural memory is fixed: it holds the innate schemes and does not learn or decay.
 
 Usage, from the repository root::
 
-    python -m gemma_vqa_agent.agent --embedder toy --train 60 --test 30
-    python -m gemma_vqa_agent.agent --embedder ollama --train 20 --test 10
-    python -m gemma_vqa_agent.agent --train 0 --test 30           # untrained baseline
+    python -m gemma_vqa_agent.agent --embedder toy --test 30
+    python -m gemma_vqa_agent.agent --embedder ollama --test 10
 """
 from __future__ import annotations
 
@@ -186,7 +185,7 @@ class VQALidaAgent:
 
     Attributes:
         procedural_system: The :class:`~lidapy.ps.ProceduralSystem` (procedural memory
-            and action selection). Its schemes persist across episodes and :meth:`run` calls.
+            and action selection). Its schemes are the innate ones and never change.
         trace: One dict per cycle: ``episode``, ``bounds`` (the fovea's), ``action``,
             ``answer_support`` (strongest AnswerNode as ``(answer, activation)``),
             ``commands``.
@@ -226,7 +225,11 @@ class VQALidaAgent:
         self.gw = GlobalWorkspace(attention_codelets=codelets,
                                   broadcast_receivers=[self.conscious, self.sensory_motor_system])
 
-        self.procedural_system = ProceduralSystem(ProceduralMemory(schemes=actions), ActionSelection())
+        # Procedural memory is fixed: no learning, and no decay (with nothing reinforcing
+        # schemes, decay would only delete them).
+        self.procedural_system = ProceduralSystem(
+            ProceduralMemory(schemes=actions, learning=False, decaying=False),
+            ActionSelection(), learning=False)
 
         self.episode = None
         self._cycles = 0
@@ -332,20 +335,15 @@ class VQALidaAgent:
                            "commands": commands})
         return commands
 
-    def run(self, env: VQAEnvironment, learn: bool = True):
+    def run(self, env: VQAEnvironment):
         """Answer every question in ``env``.
 
         Args:
             env: The environment.
-            learn: ``True`` runs lidapy's built-in procedural learning. ``False``
-                evaluates with procedural memory frozen (no new schemes, no decay).
 
         Returns:
             ``env.results``.
         """
-        ps = self.procedural_system
-        ps.learning = ps.pm.learning = learn
-        ps.pm.decaying = learn
         self.episode = None
         commands = None
         for _ in range(self.config.max_cycles_per_episode * len(env.samples) + 1):
@@ -357,14 +355,13 @@ class VQALidaAgent:
 
 
 def main(argv=None):
-    """CLI: train on synthetic scenes, then evaluate on held-out ones.
+    """CLI: evaluate on synthetic scenes.
 
     Returns:
         Held-out accuracy.
     """
     ap = argparse.ArgumentParser(description="LIDA VQA agent with active perception",
                                  formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    ap.add_argument("--train", type=int, default=60, help="training episodes (0 = untrained)")
     ap.add_argument("--test", type=int, default=30, help="held-out evaluation episodes")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--embedder", default="toy", choices=["ollama", "toy"])
@@ -383,15 +380,8 @@ def main(argv=None):
     else:
         embedder = make_embedder("toy", min_blob_fraction=args.toy_acuity)
     agent = VQALidaAgent(embedder, VQAConfig(seed=args.seed, deterministic=args.deterministic))
-    if args.train:
-        train_env = VQAEnvironment(synthetic_samples(args.train, seed=args.seed))
-        agent.run(train_env, learn=True)
-        print(f"[train] episodes={args.train} accuracy={train_env.accuracy():.3f}")
-    print(f"[memory] schemes={len(agent.procedural_system.pm.schemes)}")
-
-    agent.trace.clear()
     test_env = VQAEnvironment(synthetic_samples(args.test, seed=args.seed + 10_000))
-    results = agent.run(test_env, learn=False)
+    results = agent.run(test_env)
     mean_cycles = len(agent.trace) / max(len(results), 1)
     print(f"[test]  episodes={args.test} accuracy={test_env.accuracy():.3f} mean cycles={mean_cycles:.1f}")
     if args.verbose:

@@ -181,18 +181,16 @@ pip install pillow numpy tqdm randomname pytest
 ## Usage
 
 ```bash
-# offline, toy embedder: untrained baseline vs trained
-python -m gemma_vqa_agent.agent --embedder toy --train 0   --test 60
-python -m gemma_vqa_agent.agent --embedder toy --train 200 --test 60 -v
+# offline, toy embedder
+python -m gemma_vqa_agent.agent --embedder toy --test 60 -v
 
 # EmbeddingGemma 2 served by Ollama (quantised, runs in Ollama's process)
 ollama pull embeddinggemma-2:740m     # once; the server must be running
-python -m gemma_vqa_agent.agent --embedder ollama --train 30 --test 30 --deterministic
+python -m gemma_vqa_agent.agent --embedder ollama --test 30 --deterministic
 ```
 
-Main options: `--train N` (0 = untrained), `--test M`, `--seed`, `--deterministic` (insertion-ordered
-CSM, so the same seed reproduces a run exactly; also in the debug viewer), `--epsilon`, `--merge-threshold`
-(lower generalises more), `--toy-acuity` (the toy can't see blobs below this fraction of the view,
+Main options: `--test M`, `--seed`, `--deterministic` (insertion-ordered
+CSM, so the same seed reproduces a run exactly; also in the debug viewer), `--toy-acuity` (the toy can't see blobs below this fraction of the view,
 so small objects need zooming), `--ollama-model`, `-v` (per-question action sequences).
 
 Python API:
@@ -203,17 +201,16 @@ from gemma_vqa_agent.embedders import make_embedder
 from gemma_vqa_agent.environment import VQAEnvironment, synthetic_samples
 
 agent = VQALidaAgent(make_embedder("toy", min_blob_fraction=0.02), VQAConfig())
-agent.run(VQAEnvironment(synthetic_samples(200, seed=0)), learn=True)    # train
 env = VQAEnvironment(synthetic_samples(60, seed=1))
-agent.run(env, learn=False)                                               # evaluate (frozen)
-print(env.accuracy(), len(agent.procedural_memory.learned), len(agent.procedural_memory.streams))
+agent.run(env)
+print(env.accuracy())
 ```
 
 ## Debugging: step through the agent
 
 ```bash
-python -m gemma_vqa_agent.debug_viewer --train 200 --episodes 10     # interactive window
-python -m gemma_vqa_agent.debug_viewer --train 50 --save-frames out/ --no-show   # PNG per cycle
+python -m gemma_vqa_agent.debug_viewer --episodes 10     # interactive window
+python -m gemma_vqa_agent.debug_viewer --save-frames out/ --no-show   # PNG per cycle
 ```
 
 The window shows the scene with the peripheral field, the foveal window, earlier fixations, the
@@ -221,8 +218,7 @@ zoom targets (blue) and look targets (teal), and the next eye movement. It also 
 as the agent receives them, and the cycle's internals: CSM activations, each codelet's coalition or
 refractory state, the broadcast, how procedural memory chose the action, the `support` arithmetic or
 saccade ranking, and the command sent. Keys: →/space next cycle, `e` end of episode, `r` toggle
-targets, `s` save frame, `d` debugger, `q` quit. Options: `--learn` keeps learning while viewing,
-and `--refractory`, `--deliberation`, `--gain` and `--max-cycles` override the config.
+targets, `s` save frame, `d` debugger, `q` quit. Options: `--refractory`, `--deliberation`, `--gain` and `--max-cycles` override the config.
 `DebugSession` can also be driven from Python or pdb (`rec = session.step()`).
 
 ## Current results (toy embedder, acuity 0.02)

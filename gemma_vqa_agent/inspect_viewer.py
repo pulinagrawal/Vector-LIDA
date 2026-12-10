@@ -125,18 +125,14 @@ def make_config(args) -> VQAConfig:
 
 
 def fresh_agent(embedder, args) -> VQALidaAgent:
-    """An untrained agent with procedural memory frozen; one per question so questions run in isolation."""
-    agent = VQALidaAgent(embedder, make_config(args))
-    ps = agent.procedural_system
-    ps.learning = ps.pm.learning = False
-    ps.pm.decaying = False
-    return agent
+    """A new agent; one per question so questions run in isolation."""
+    return VQALidaAgent(embedder, make_config(args))
 
 
 def run_agent(embedder, sample, args) -> dict:
     agent = fresh_agent(embedder, args)
     env = VQAEnvironment([sample])
-    result = agent.run(env, learn=False)[0]
+    result = agent.run(env)[0]
     bounds = [tuple(t["bounds"]) for t in agent.trace]
     return {"answer": result["answer"], "correct": bool(result["correct"]), "cycles": len(agent.trace),
             "saccades": len(dict.fromkeys(bounds)) - 1, "timed_out": agent._timed_out}
@@ -231,7 +227,7 @@ class InspectViewer(Viewer):
         """Start question ``q`` in a fresh agent and execute its first cycle."""
         self.q = q % len(self.items)
         sample = self.samples[self.items[self.q]["index"]]
-        self.session = DebugSession(fresh_agent(self.embedder, self.args), VQAEnvironment([sample]), learn=False)
+        self.session = DebugSession(fresh_agent(self.embedder, self.args), VQAEnvironment([sample]))
         self.records, self.pos = [], -1
         self.forward()
 

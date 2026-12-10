@@ -1,7 +1,7 @@
-"""Step through a trained VQA agent's cognitive cycles with rendered vision.
+"""Step through the VQA agent's cognitive cycles with rendered vision.
 
-Trains a :class:`~gemma_vqa_agent.agent.VQALidaAgent` for ``--train`` episodes,
-then runs it on ``--episodes`` held-out questions one cognitive cycle at a time.
+Runs a :class:`~gemma_vqa_agent.agent.VQALidaAgent` on ``--episodes`` synthetic
+questions one cognitive cycle at a time.
 Each frame shows:
 
 * **the scene** with the *peripheral* field (the whole image, dashed cyan), the
@@ -22,10 +22,8 @@ what the agent does.
 
 Usage, from the repository root::
 
-    python -m gemma_vqa_agent.debug_viewer --train 200 --episodes 10
-    python -m gemma_vqa_agent.debug_viewer --train 0                    # untrained agent
-    python -m gemma_vqa_agent.debug_viewer --train 200 --learn          # keep learning while viewing
-    python -m gemma_vqa_agent.debug_viewer --train 50 --save-frames out/ --no-show   # PNG per cycle
+    python -m gemma_vqa_agent.debug_viewer --episodes 10
+    python -m gemma_vqa_agent.debug_viewer --save-frames out/ --no-show   # PNG per cycle
 
 Keys (interactive window):
 
@@ -41,7 +39,7 @@ q           quit
 For scripted debugging, use :class:`DebugSession` directly::
 
     from gemma_vqa_agent.debug_viewer import DebugSession
-    session = DebugSession.trained(train=100)
+    session = DebugSession.build()
     rec = session.step()          # one cycle; rec is a plain dict
     rec["selection"], rec["effect"], session.agent.csm.get_all_nodes()
 
@@ -61,7 +59,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lidapy.internal_actions import is_internal  # noqa: E402
-from lidapy.ps import Behavior, SchemeUnit  # noqa: E402
+from lidapy.ps import Behavior  # noqa: E402
 
 from gemma_vqa_agent.actions import latest_fixation  # noqa: E402
 from gemma_vqa_agent.agent import VQAConfig, VQALidaAgent  # noqa: E402
@@ -185,8 +183,7 @@ class CycleProbe:
                 "path": path, "action": getattr(action, "name", None),
                 "stream": [a.name for a in behavior.stream] if behavior is not None and len(behavior.stream) > 1 else None,
                 "stream_pos": behavior.position + 1 if behavior is not None else None,
-                "top": [(round(sc, 3), "innate" if isinstance(s, SchemeUnit) else "learned",
-                         " → ".join(a.name for a in Behavior._flatten(s.action_stream)), round(s.base_activation, 3))
+                "top": [(round(sc, 3), " → ".join(a.name for a in Behavior._flatten(s.action_stream)), round(s.base_activation, 3))
                         for sc, s in scored[:4]]}
             if action is not None:
                 self.rec["effect"] = self._explain(action, nodes)
@@ -253,17 +250,13 @@ class DebugSession:
     """An agent and an environment that can be advanced one cognitive cycle at a time.
 
     Args:
-        agent: The agent to observe (its procedural memory is kept as is).
+        agent: The agent to observe.
         env: The environment to run it in.
-        learn: Whether procedural learning stays on while viewing.
     """
 
-    def __init__(self, agent: VQALidaAgent, env: VQAEnvironment, learn: bool = False):
+    def __init__(self, agent: VQALidaAgent, env: VQAEnvironment):
         self.agent, self.env = agent, env
         self.probe = CycleProbe(agent)
-        ps = agent.procedural_system
-        ps.learning = ps.pm.learning = learn
-        ps.pm.decaying = learn
         agent.episode = None
         self._commands = None
         self.past_bounds: list = []        # the fovea's bounds this episode, in order
@@ -271,19 +264,12 @@ class DebugSession:
         self.history: list[dict] = []
 
     @classmethod
-    def trained(cls, train: int = 200, episodes: int = 10, seed: int = 0, embedder: str = "toy",
-                acuity: float = 0.02, learn: bool = False, config: VQAConfig | None = None, verbose: bool = True):
-        """Build an agent, train it on ``train`` synthetic episodes, and return a session on held-out ones."""
+    def build(cls, episodes: int = 10, seed: int = 0, embedder: str = "toy",
+              acuity: float = 0.02, config: VQAConfig | None = None):
+        """Build an agent and return a session on ``episodes`` synthetic questions."""
         emb = make_embedder("toy", min_blob_fraction=acuity) if embedder == "toy" else make_embedder(embedder, cache=True)
         agent = VQALidaAgent(emb, config or VQAConfig(seed=seed))
-        if train:
-            env = VQAEnvironment(synthetic_samples(train, seed=seed))
-            agent.run(env, learn=True)
-            if verbose:
-                print(f"[train] {train} episodes, accuracy {env.accuracy():.3f}, "
-                      f"{len(agent.procedural_system.pm.schemes)} schemes")
-        agent.trace.clear()
-        return cls(agent, VQAEnvironment(synthetic_samples(episodes, seed=seed + 10_000)), learn=learn)
+        return cls(agent, VQAEnvironment(synthetic_samples(episodes, seed=seed + 10_000)))
 
     @property
     def done(self) -> bool:
@@ -385,8 +371,8 @@ def describe(rec: dict) -> str:
             steps = [("[" + a + "]") if i == sel["stream_pos"] - 1 else a for i, a in enumerate(sel["stream"])]
             L.append("  stream: " + " → ".join(steps))
         L.append("  top schemes (context match, base activation):")
-        for sc, kind, act, b in sel["top"]:
-            L.append(f"    {sc:.3f}  base {b:.3f}  {kind:<7} {act[:70]}")
+        for sc, act, b in sel["top"]:
+            L.append(f"    {sc:.3f}  base {b:.3f}  {act[:70]}")
     eff = rec.get("effect") or {}
     if eff.get("kind") == "support":
         L.append("")
@@ -624,13 +610,11 @@ class Viewer:
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0],
                                  formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    ap.add_argument("--train", type=int, default=0, help="training episodes before viewing (0 = untrained)")
     ap.add_argument("--episodes", type=int, default=10, help="held-out episodes to step through")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--embedder", choices=["toy", "ollama"], default="ollama",
-                    help="ollama uses EmbeddingGemma 2 on a local Ollama server (keep --train small)")
+                    help="ollama uses EmbeddingGemma 2 on a local Ollama server")
     ap.add_argument("--toy-acuity", type=float, default=0.02, help="toy: min view fraction a blob must cover")
-    ap.add_argument("--learn", action="store_true", help="keep procedural learning on while viewing")
     ap.add_argument("--refractory", type=int, default=VQAConfig.refractory_cycles)
     ap.add_argument("--deliberation", type=float, default=VQAConfig.deliberation_level)
     ap.add_argument("--gain", type=float, default=VQAConfig.support_gain)
@@ -651,8 +635,8 @@ def main(argv=None):
     cfg = VQAConfig(seed=args.seed, refractory_cycles=args.refractory,
                     deliberation_level=args.deliberation, support_gain=args.gain,
                     max_cycles_per_episode=args.max_cycles, deterministic=args.deterministic)
-    session = DebugSession.trained(train=args.train, episodes=args.episodes, seed=args.seed,
-                                   embedder=args.embedder, acuity=args.toy_acuity, learn=args.learn, config=cfg)
+    session = DebugSession.build(episodes=args.episodes, seed=args.seed,
+                                 embedder=args.embedder, acuity=args.toy_acuity, config=cfg)
     viewer = Viewer(session, show_regions=not args.no_regions, save_dir=args.save_frames)
     if args.no_show:
         n = 0

@@ -144,7 +144,7 @@ def evaluate(agent: VQALidaAgent, recorder: StepRecorder, test_samples, seed: in
     agent.trace.clear()
     recorder.reset()
     env = VQAEnvironment(test_samples)
-    results = agent.run(env, learn=False)
+    results = agent.run(env)
 
     actions = Counter(str(t["action"]) for t in agent.trace)
     bounds = {}
@@ -212,7 +212,7 @@ def run_seed(args, embedder, seed: int):
     for cp in args.checkpoints:
         if cp > trained:
             env = VQAEnvironment(train_samples[trained:cp])
-            agent.run(env, learn=True)
+            agent.run(env)
             train_correct += [r["correct"] for r in env.results if r["correct"] is not None]
             trained = cp
         row, eps = evaluate(agent, recorder, test_samples, seed, cp)
