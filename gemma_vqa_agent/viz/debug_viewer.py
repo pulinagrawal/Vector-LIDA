@@ -61,7 +61,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from lidapy.internal_actions import is_internal  # noqa: E402
 from lidapy.ps import Behavior  # noqa: E402
 
-from gemma_vqa_agent.core.actions import latest_fixation  # noqa: E402
+from gemma_vqa_agent.core.actions import latest_fixation, support_match  # noqa: E402
 from gemma_vqa_agent.core.agent import VQAConfig, VQALidaAgent  # noqa: E402
 from gemma_vqa_agent.core.embedders import make_embedder  # noqa: E402
 from gemma_vqa_agent.core.environment import FULL_VIEW, VQAEnvironment  # noqa: E402
@@ -205,7 +205,7 @@ class CycleProbe:
         return wrapped
 
     def _explain(self, action, broadcast) -> dict:
-        """Recompute, for display, what the selected action is about to do (same formulas as ``actions.py``)."""
+        """Recompute, for display, what the selected action is about to do (same code as ``actions.py``)."""
         agent, cfg = self.agent, self.agent.config
         if not is_internal(action):
             kind = action.name.split(":")[0]
@@ -220,29 +220,18 @@ class CycleProbe:
             top = ranked[0][0] if ranked else None
             return {"kind": kind, "candidates": len(ranked), "ranked": ranked[:5],
                     "ties": sum(1 for s, _ in ranked if top is not None and abs(s - top) < 1e-9)}
-        cue = None
-        if action.name == "support:fixation":
-            g = latest_fixation(broadcast)
-            cue = None if g is None else (g.features, g.activation, label(g))
-        elif action.name == "support:periphery":
-            p = [n for n in broadcast if isinstance(n, PeripheryNode)]
-            cue = (p[0].features, p[0].activation, "periphery") if p else None
-        elif action.name == "support:situation":
-            gs = agent.conscious.fixations()
-            if gs:
-                emb = agent.embedder.embed_composite(agent.perception.question, image_embeddings=[g.features for g in gs])
-                cue = (emb, float(np.mean([g.activation for g in gs])), "question+" + "+".join(label(g) for g in gs))
-        if cue is None:
+        g = latest_fixation(broadcast) if action.name == "support:fixation" else None
+        if g is None:
             return {"kind": "internal", "note": "cue not in the broadcast → no effect"}
-        f, strength, name = cue
         hyps = [n for n in agent.csm.get_all_nodes() if isinstance(n, HypothesisNode)]
+        if len(hyps) < 2:
+            return {"kind": "internal", "note": "fewer than two hypotheses → no effect"}
+        questions = [n for n in broadcast if isinstance(n, QuestionNode)]
         temperature = cfg.temperature if cfg.temperature is not None else agent.embedder.default_temperature
-        sims = np.array([float(f @ h.features) for h in hyps])
-        p = np.exp((sims - sims.max()) / temperature)
-        p /= p.sum()
-        k, K = int(p.argmax()), len(hyps)
-        inc = strength * cfg.support_gain * (p[k] - 1 / K) * K / (K - 1)
-        return {"kind": "support", "cue": name, "cue_a": strength, "tau": temperature, "gain": cfg.support_gain,
+        sims, p, k, inc = support_match(g, questions, hyps, temperature, cfg.support_gain)
+        K = len(hyps)
+        name = label(g) + (" + question" if questions else "")
+        return {"kind": "support", "cue": name, "cue_a": g.activation, "tau": temperature, "gain": cfg.support_gain,
                 "hyps": [(h.answer, s, pp) for h, s, pp in zip(hyps, sims, p)], "best": hyps[k].answer,
                 "p_best": float(p[k]), "K": K, "inc": float(inc)}
 

@@ -19,8 +19,9 @@ A generic version of :mod:`gemma_vqa_agent.viz.debug_viewer` for any dataset in
 
 Every frame adds a **comparison panel**: for each choice, the cosine similarity
 of its hypothesis text to each zero-shot view, to *the agent's current fovea
-crop* (what ``support:fixation`` would see), and the agent's AnswerNode
-activation after this cycle. ★ marks each column's pick. This shows *where*
+crop*, to that crop aligned with the question (``normalize(fovea + question)``,
+the cue ``support:fixation`` matches against the hypotheses), and the agent's
+AnswerNode activation after this cycle. ★ marks each column's pick. This shows *where*
 the agent's evidence diverges from the whole-image baseline.
 
 Each question runs in a fresh agent, so its result does not depend on which
@@ -72,6 +73,7 @@ from gemma_vqa_agent.core.agent import VQAConfig, VQALidaAgent  # noqa: E402
 from gemma_vqa_agent.data.sources import add_dataset_args, load_samples  # noqa: E402
 from gemma_vqa_agent.viz.debug_viewer import DebugSession, Viewer, describe  # noqa: E402
 from gemma_vqa_agent.core.environment import VQAEnvironment  # noqa: E402
+from gemma_vqa_agent.core.embedders import l2_normalize  # noqa: E402
 from gemma_vqa_agent.eval.metrics import make_agent_embedder, sample_qtype  # noqa: E402
 from gemma_vqa_agent.core.perception import DEFAULT_HYPOTHESIS_TEMPLATE  # noqa: E402
 from gemma_vqa_agent.eval.baseline_textvqa import VIEWS  # noqa: E402
@@ -302,16 +304,19 @@ class InspectViewer(Viewer):
         ax.text(0, 1, "\n".join(lines), family="monospace", fontsize=8.3, va="top", ha="left", transform=ax.transAxes)
 
     def draw_comparison(self, rec: dict, item: dict):
-        """Per choice: cosine to each zero-shot view and to the current fovea, and the agent's answer activation."""
+        """Per choice: cosine to each zero-shot view, to the current fovea (raw and question-aligned), and the agent's answer activation."""
         ax = self.ax_cmp
         ax.clear()
         ax.set_axis_off()
         choices = item["choices"]
         hyps = self.embedder.embed_texts([DEFAULT_HYPOTHESIS_TEMPLATE.format(question=item["question"], choice=c)
                                           for c in choices], kind="query")
-        fovea = hyps @ self.embedder.embed_image(rec["fovea"])  # same pixels as the agent's: a cache hit
+        fovea_emb = self.embedder.embed_image(rec["fovea"])  # same pixels as the agent's: a cache hit
+        # The cue support:fixation actually matches: the fixation aligned with the conscious question.
+        cue = l2_normalize(fovea_emb + self.session.agent.perception.question_emb)
         cols = [(VIEW_LABELS[v], [item["zero_shot"][v]["sims"][c] for c in choices]) for v in VIEWS]
-        cols.append(("fovea", list(map(float, fovea))))
+        cols.append(("fovea", list(map(float, hyps @ fovea_emb))))
+        cols.append(("fov+q", list(map(float, hyps @ cue))))
         acts = rec.get("answers_after") or {}
         cols.append(("agent", [acts.get(c, 0.0) for c in choices]))
         w = max(10, min(18, max(len(c) for c in choices)))
