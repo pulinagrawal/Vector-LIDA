@@ -1,6 +1,22 @@
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
 from lidapy.utils import Node, get_logger
 
 logger = get_logger(__name__)
+
+
+@dataclass
+class Sensor:
+    """A named sensor and its feature detectors.
+
+    Each cycle, every detector receives the full sensory stimuli. Ventral
+    detectors produce nodes for PAM and the CSM; dorsal detectors produce the
+    sensory-motor system's dorsal update.
+    """
+    name: str
+    ventral: list[Callable] = field(default_factory=list)
+    dorsal: list[Callable] = field(default_factory=list)
 
 def _process_text(text):
     logger.debug(f"Processing text: {text}")
